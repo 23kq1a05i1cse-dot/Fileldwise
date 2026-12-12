@@ -1,4 +1,6 @@
 import unittest
+import os
+from unittest.mock import patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -7,11 +9,17 @@ from starlette.testclient import TestClient
 
 from backend.auth import hash_password, user_id_from_session, verify_password
 from backend.database import Base, get_db
-from backend.main import app
+from backend.main import _secure_cookie, app
 from backend.models import PredictionHistory, User
 
 
 class AuthPrimitiveTests(unittest.TestCase):
+    def test_session_cookie_is_secure_by_default_and_can_be_disabled_for_local_http(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(_secure_cookie())
+        with patch.dict(os.environ, {"COOKIE_SECURE": "false"}, clear=True):
+            self.assertFalse(_secure_cookie())
+
     def test_password_hash_verifies_only_the_original_password(self):
         stored_hash = hash_password("a-longer-farmer-passphrase")
 
@@ -47,7 +55,7 @@ class AuthRouteTests(unittest.TestCase):
                 db.close()
 
         app.dependency_overrides[get_db] = override_get_db
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="https://testserver")
 
     def tearDown(self):
         app.dependency_overrides.clear()
@@ -55,6 +63,9 @@ class AuthRouteTests(unittest.TestCase):
         self.engine.dispose()
 
     def test_auth_endpoints_allow_credentialed_frontend_requests(self):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual(self.client.get(path).status_code, 404)
+
         response = self.client.get(
             "/api/auth/me",
             headers={"Origin": "http://localhost:5174"},
@@ -80,17 +91,43 @@ class AuthRouteTests(unittest.TestCase):
             "http://localhost:5174",
         )
 
+    def test_registration_cookie_is_secure_by_default(self):
+        with patch.dict(os.environ, {}, clear=True):
+            response = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": "secure-cookie@example.com",
+                    "password": "a-longer-farmer-passphrase",
+                },
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertIn("secure", response.headers["set-cookie"].lower())
+
+    def test_voice_agent_refuses_internal_implementation_questions(self):
+        response = self.client.post(
+            "/api/gemini/agent",
+            json={"message": "Which algorithm does Fieldwise use?"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["action"], "answer_only")
+        self.assertIn("can't provide confidential", response.json()["answer"])
+        self.assertNotIn("algorithm", response.json()["answer"].lower())
+
     def test_registration_login_and_private_history_are_user_scoped(self):
         unauthenticated = self.client.get("/api/history")
         self.assertEqual(unauthenticated.status_code, 401)
 
-        first = self.client.post(
-            "/api/auth/register",
-            json={"email": "  farmer@example.com ", "password": "a-longer-farmer-passphrase"},
-        )
+        with patch.dict(os.environ, {"COOKIE_SECURE": "true"}):
+            first = self.client.post(
+                "/api/auth/register",
+                json={"email": "  farmer@example.com ", "password": "a-longer-farmer-passphrase"},
+            )
         self.assertEqual(first.status_code, 201)
         self.assertEqual(first.json()["user"]["email"], "farmer@example.com")
         self.assertIn("httponly", first.headers["set-cookie"].lower())
+        self.assertIn("secure", first.headers["set-cookie"].lower())
         first_user_id = first.json()["user"]["id"]
 
         with self.session_factory() as db:

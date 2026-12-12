@@ -10,3 +10,5 @@ uvicorn[standard]
 sqlalchemy
 pymysql
 python-dotenv
+httpx
+websockets>=14

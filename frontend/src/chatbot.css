@@ -119,6 +119,22 @@
   line-height:1.55;
   white-space:pre-wrap;
 }
+.fieldwise-chat-speak{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-top:7px;
+  padding:4px 7px;
+  border:1px solid #d5dfce;
+  border-radius:7px;
+  background:#f8f8ef;
+  color:#405840;
+  font-size:9px;
+  cursor:pointer;
+}
+.fieldwise-chat-speak:hover{
+  background:#e8eedf;
+}
 .fieldwise-chat-message time{
   display:block;
   margin-top:5px;
@@ -199,6 +215,23 @@
 .fieldwise-chat-form input:focus{
   border-color:#789668;
   box-shadow:0 0 0 3px rgba(120,150,104,.14);
+}
+.fieldwise-chat-language{
+  flex:none;
+  width:90px;
+  height:42px;
+  padding:0 4px;
+  border:1px solid #d7dfd1;
+  border-radius:11px;
+  background:#f4f6ee;
+  color:#315d3d;
+  font-size:8px;
+}
+.fieldwise-chat-language:focus{
+  outline:2px solid rgba(120,150,104,.3);
+}
+.fieldwise-chat-language:disabled{
+  opacity:.65;
 }
 .fieldwise-chat-form button{
   width:42px;
@@ -326,7 +359,7 @@
     justify-content:center;
   }
   .fieldwise-chat-panel{
-    width:calc(100vw - 28px);
+    width:min(390px,calc(100% - 28px));
     max-height:calc(100vh - 28px);
   }
   .fieldwise-chat-messages{

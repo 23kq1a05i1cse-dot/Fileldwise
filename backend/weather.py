@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import os
 import time
@@ -13,6 +14,7 @@ from urllib.request import Request, urlopen
 from fastapi import HTTPException
 
 
+logger = logging.getLogger(__name__)
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REVERSE_GEOCODING_URL = os.getenv(
@@ -22,8 +24,8 @@ NOMINATIM_SEARCH_URL = os.getenv(
     "NOMINATIM_SEARCH_URL", "https://nominatim.openstreetmap.org/search"
 )
 PRECIPITATION_NOTE = (
-    "Open-Meteo daily forecast in mm. It is not the model's seasonal rainfall "
-    "input and is not used for the prediction."
+    "Daily forecast precipitation is context only; it is not a measured seasonal "
+    "rainfall total and is not used for the recommendation."
 )
 RECENT_PRECIPITATION_NOTE = (
     "Rainfall total for the 30 complete days before the current local date. "
@@ -45,18 +47,23 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
         with urlopen(request, timeout=10) as response:
             payload = json.loads(response.read())
         if not isinstance(payload, (dict, list)):
+            logger.warning("%s returned an unexpected response.", provider)
             raise HTTPException(
-                status_code=502, detail=f"{provider} returned an unexpected response."
+                status_code=502,
+                detail="Location or weather information is temporarily unavailable.",
             )
         return payload
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        logger.warning("%s request failed (%s).", provider, type(exc).__name__)
         raise HTTPException(
             status_code=502,
-            detail=f"{provider} could not be reached. Please try again.",
+            detail="Location or weather information is temporarily unavailable.",
         ) from exc
     except (JSONDecodeError, UnicodeDecodeError) as exc:
+        logger.warning("%s returned unreadable data.", provider)
         raise HTTPException(
-            status_code=502, detail=f"{provider} returned an unreadable response."
+            status_code=502,
+            detail="Location or weather information is temporarily unavailable.",
         ) from exc
 
 
@@ -64,7 +71,8 @@ def _get_json(url: str, provider: str = "Open-Meteo") -> dict:
     payload = _get_json_payload(url, provider)
     if not isinstance(payload, dict):
         raise HTTPException(
-            status_code=502, detail=f"{provider} returned an unexpected response."
+            status_code=502,
+            detail="Location or weather information is temporarily unavailable.",
         )
     return payload
 
@@ -102,7 +110,7 @@ def _cached_reverse_geocode(latitude: float, longitude: float) -> dict:
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="OpenStreetMap Nominatim returned an unexpected address response.",
+            detail="Location details could not be retrieved. Please try again.",
         )
 
     address = payload.get("address", {})
@@ -204,7 +212,7 @@ def _search_nominatim(query: str) -> list[dict]:
     if not isinstance(payload, list):
         raise HTTPException(
             status_code=502,
-            detail="OpenStreetMap Nominatim returned an unexpected search response.",
+            detail="Location search is temporarily unavailable. Please try again.",
         )
 
     results = []
@@ -279,8 +287,11 @@ def get_weather(latitude: float, longitude: float) -> dict:
     )
     payload = _get_json(f"{FORECAST_URL}?{params}")
     if payload.get("error"):
-        reason = payload.get("reason", "Weather data is unavailable for this location.")
-        raise HTTPException(status_code=502, detail=reason)
+        logger.warning("Weather service reported an unavailable forecast.")
+        raise HTTPException(
+            status_code=502,
+            detail="Weather information is unavailable for this location.",
+        )
 
     current = payload.get("current", {})
     current_units = payload.get("current_units", {})
@@ -298,7 +309,7 @@ def get_weather(latitude: float, longitude: float) -> dict:
     ):
         raise HTTPException(
             status_code=502,
-            detail="Weather data is incomplete or returned in unexpected units.",
+            detail="Weather information is incomplete. Please try again later.",
         )
     try:
         current_date = date.fromisoformat(current["time"].split("T", 1)[0])
@@ -306,11 +317,11 @@ def get_weather(latitude: float, longitude: float) -> dict:
         precipitation_date = date.fromisoformat(dates[current_date_index])
     except (TypeError, ValueError) as exc:
         raise HTTPException(
-            status_code=502, detail="Weather data included an invalid forecast date."
+            status_code=502, detail="Weather information is temporarily unavailable."
         ) from exc
     except (AttributeError, IndexError) as exc:
         raise HTTPException(
-            status_code=502, detail="Weather data did not include today's rainfall."
+            status_code=502, detail="Weather information is temporarily unavailable."
         ) from exc
 
     return {

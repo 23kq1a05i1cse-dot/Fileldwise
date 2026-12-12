@@ -169,6 +169,7 @@ function loadPredictionSoilHealth(recordId) {
 
 export default function App() {
   const photoSeasonRequests = useRef(new Map());
+  const pendingLandingScrollRef = useRef(false);
   const reduceMotion = useReducedMotion();
   const [page, setPage] = useState(() => routeFromPath().page);
   const [resultRecordId, setResultRecordId] = useState(() => routeFromPath().recordId);
@@ -210,6 +211,12 @@ export default function App() {
   const [error, setError] = useState("");
   const [pendingPredictionValues, setPendingPredictionValues] = useState(null);
   const [manualMethodVersion, setManualMethodVersion] = useState(0);
+
+  useLayoutEffect(() => {
+    if (page !== "landing" || !pendingLandingScrollRef.current) return;
+    pendingLandingScrollRef.current = false;
+    document.getElementById("crop-library")?.scrollIntoView({ behavior: "smooth" });
+  }, [page]);
 
   useEffect(() => {
     let active = true;
@@ -715,7 +722,7 @@ export default function App() {
     if (weatherError) setError("Weather unavailable. Retry or enter climate values.");
   }
 
-  async function submitPredictionValues(values, photoContext) {
+  async function submitPredictionValues(values, photoContext, signal) {
     const predictionLocation = photoContext ? photoContext.location : location;
     const predictionWeather = photoContext ? photoContext.weather : weather;
     const predictionSeason = photoContext ? photoContext.season : season;
@@ -743,7 +750,11 @@ export default function App() {
       payload.weather_daily_precipitation_date = predictionWeather?.daily_precipitation_date ?? null;
       payload.weather_current_time = predictionWeather?.current_time ?? null;
       payload.weather_source = predictionWeather?.source ?? null;
-      const { data } = await api.post("/predictions", payload);
+      const { data } = await api.post(
+        "/predictions",
+        payload,
+        signal ? { signal } : undefined
+      );
       openPredictionRecord(data.id);
       if (
         recommendationMode === "ai" ||
@@ -751,7 +762,9 @@ export default function App() {
       ) {
         void requestCropDiscovery(data.id);
       }
+      return data;
     } catch (requestError) {
+      if (signal?.aborted) throw requestError;
       throw new Error(friendlyError(requestError));
     } finally {
       setLoading(false);
@@ -847,10 +860,12 @@ export default function App() {
 
     if (action === "navigate_to_page" && targetPage) {
       if (targetPage === "crop_library") {
-        navigate("landing");
-        setTimeout(() => {
+        if (page === "landing") {
           document.getElementById("crop-library")?.scrollIntoView({ behavior: "smooth" });
-        }, 120);
+        } else {
+          pendingLandingScrollRef.current = true;
+          navigate("landing");
+        }
       } else {
         navigate(targetPage);
       }
@@ -878,8 +893,13 @@ export default function App() {
     ) {
       if (!authUser) return { ok: false, message: "Please sign in to fill a crop recommendation." };
       const values = normalizeAgentValues(data.values);
+      const suppliedValues = Object.fromEntries(
+        fields
+          .filter(({ key }) => values[key] !== "")
+          .map(({ key }) => [key, values[key]])
+      );
       navigate("recommend");
-      setForm((current) => ({ ...current, ...values }));
+      setForm((current) => ({ ...current, ...suppliedValues }));
       setManualMethodVersion((version) => version + 1);
       const complete = fields.every(({ key }) => values[key] !== "");
       setPendingPredictionValues(complete ? values : null);
@@ -888,7 +908,72 @@ export default function App() {
         message: complete
           ? "Values filled. Confirm them before prediction."
           : "Available values filled. Please provide the missing values.",
+        missing_parameters: fields
+          .filter(({ key }) => values[key] === "")
+          .map(({ label }) => label),
       };
+    }
+    if (action === "submit_crop_prediction_with_values") {
+      if (!authUser) return { ok: false, message: "Please sign in before submitting a prediction." };
+      const suppliedValues = Object.fromEntries(
+        fields.flatMap(({ key }) => {
+          const value = data.values?.[key];
+          return value === undefined || value === null || value === ""
+            ? []
+            : [[key, String(value)]];
+        })
+      );
+      const missingParameters = fields
+        .filter(({ key }) => suppliedValues[key] === undefined)
+        .map(({ label }) => label);
+      const invalidFields = fields.filter(({ key, min, max }) => {
+        if (suppliedValues[key] === undefined) return false;
+        const value = Number(suppliedValues[key]);
+        return !Number.isFinite(value) || value < min || value > max;
+      });
+
+      navigate("recommend");
+      setForm((current) => ({ ...current, ...suppliedValues }));
+      setManualMethodVersion((version) => version + 1);
+      setPendingPredictionValues(null);
+
+      if (invalidFields.length) {
+        return {
+          ok: false,
+          message: `Please check the allowed range for ${invalidFields.map(({ label }) => label).join(", ")}.`,
+        };
+      }
+      if (missingParameters.length) {
+        return {
+          ok: true,
+          missing_parameters: missingParameters,
+          message: `Filled the values provided. Missing: ${missingParameters.join(", ")}.`,
+        };
+      }
+
+      try {
+        const numericValues = Object.fromEntries(
+          fields.map(({ key }) => [key, Number(suppliedValues[key])])
+        );
+        const prediction = await submitPredictionValues(
+          numericValues,
+          undefined,
+          data.signal
+        );
+        return {
+          ok: true,
+          message: `The crop prediction is ${prediction.recommended_crop}.`,
+          recommended_crop: prediction.recommended_crop,
+        };
+      } catch (requestError) {
+        if (data.signal?.aborted || requestError?.name === "CanceledError") {
+          return { ok: false, message: "Voice prediction cancelled." };
+        }
+        return {
+          ok: false,
+          message: requestError instanceof Error ? requestError.message : "Prediction could not be submitted.",
+        };
+      }
     }
     if (action === "submit_crop_prediction") {
       if (!authUser) return { ok: false, message: "Please sign in before submitting a prediction." };
@@ -1017,7 +1102,7 @@ export default function App() {
             </motion.button>
           ))}
         </nav>
-        <div className="sidebar-bottom"><span className="status-dot" /><div><strong>{authUser?.email || "Fieldwise crop advisor"}</strong><small>Random Forest · 22 crop classes</small></div><button className="sidebar-logout" type="button" onClick={logout}>Sign out</button></div>
+        <div className="sidebar-bottom"><span className="status-dot" /><div><strong>{authUser?.email || "Fieldwise crop advisor"}</strong><small>Fieldwise crop recommendations</small></div><button className="sidebar-logout" type="button" onClick={logout}>Sign out</button></div>
       </aside>
 
       <main className="main-area">
@@ -1210,16 +1295,16 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
         <div className="landing-copy">
           <div className="landing-kicker"><span className="brand-mini-mark"><img src="/fieldwise-mark.svg" alt="" /></span> FIELDWISE · AGRICULTURAL INTELLIGENCE</div>
           <h1>Smarter Farming.<br /><em>Better Decisions.</em><br />Sustainable Growth.</h1>
-          <p>Make informed crop decisions with your soil measurements, local weather context and a trained crop recommendation model.</p>
+          <p>Make informed crop decisions with your soil measurements, local weather context and Fieldwise crop recommendations.</p>
           <div className="hero-actions">
             <motion.button className="button button-dark" onClick={onStart} whileHover={{ y: -3 }} whileTap={{ scale: 0.97 }}>Get started <AppIcon icon={ArrowUpRight} size={16} /></motion.button>
             <motion.button className="button button-outline" onClick={onExplore} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}>Explore features <AppIcon icon={ArrowDown} size={16} /></motion.button>
           </div>
           <div className="landing-proof">
             <span className="proof-icon"><AppIcon icon={Leaf} size={19} /></span>
-            <span><b>Soil + climate inputs</b><small>Seven verified model features</small></span>
+            <span><b>Soil + climate inputs</b><small>Seven measured field values</small></span>
             <i />
-            <span><b>Transparent results</b><small>Crop class and model probability</small></span>
+            <span><b>Transparent results</b><small>Crop suggestion and confidence indicator</small></span>
           </div>
         </div>
         <div className="landing-art-wrap">
@@ -1235,7 +1320,7 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
       </section>
 
       <section className="landing-stat-strip" aria-label="Saved recommendation statistics">
-        <div><span>FIELDWISE MODEL</span><b>7 inputs</b><small>Exact trained feature set</small></div>
+        <div><span>FIELD MEASUREMENTS</span><b>7 values</b><small>Soil and climate context</small></div>
         <div><span>RECORDED ACTIVITY</span><b>{dashboard ? <AnimatedNumber value={dashboard.total_predictions} /> : "—"}</b><small>Saved recommendations</small></div>
         <div><span>TOP RECORDED CROP</span><b className="stat-crop">{dashboard?.top_crop || (dashboard?.total_predictions === 0 ? "No records yet" : "—")}</b><small>From actual history, not a forecast</small></div>
         <div className="landing-stat-note"><b>Decision support, not a guarantee.</b><small>Fieldwise predicts crop names only; it does not estimate yield or productivity.</small></div>
@@ -1249,7 +1334,7 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
         <div className="feature-grid">
           <FeatureCard number="01" title="Start with the place" text="Use browser location or search for a place. Regional season calendars keep local context in view." icon={MapPin} />
           <FeatureCard number="02" title="Bring measured soil data" text="Enter N, P, K and pH from your Soil Health Card. Fieldwise never fills in missing soil values." icon={Sprout} />
-          <FeatureCard number="03" title="See the model result" text="Get the crop class and the model's highest class probability, with inputs and history available." icon={TrendingUp} />
+          <FeatureCard number="03" title="Review your recommendation" text="See the suggested crop, confidence indicator and saved field details." icon={TrendingUp} />
         </div>
       </section>
 
@@ -1257,7 +1342,7 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
         <div className="crop-showcase-copy">
           <div className="eyebrow"><span className="eyebrow-line" />CROPS IN AGRICULTURE</div>
           <h2>Rooted in the<br /><em>real world.</em></h2>
-          <p>Explore all 22 crop classes from the training dataset. Search or filter to browse; season notes are indicative and vary by region.</p>
+          <p>Explore supported crop recommendations. Search or filter the library; growing seasons vary by region.</p>
           <label className="crop-search"><AppIcon icon={Search} size={18} /><input type="search" value={cropSearch} onChange={(event) => changeCropSearch(event.target.value)} placeholder="Search crops" aria-label="Search crop classes" /></label>
           <div className="crop-categories" aria-label="Filter by crop category">
             {categories.map((category) => <button key={category} type="button" className={cropCategory === category ? "active" : ""} aria-pressed={cropCategory === category} onClick={() => changeCropCategory(category)}>{category}</button>)}
@@ -1316,7 +1401,7 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
           <section className="overview-metrics">
             <Metric icon={Database} label="SAVED RECOMMENDATIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Records in your database" />
             <Metric icon={Sprout} label="UNIQUE CROPS RECOMMENDED" value={data.crop_distribution.length} note="Distinct saved crop classes" />
-            <Metric icon={Gauge} label="AVERAGE PREDICTION CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="Mean class probability; not calibrated certainty" />
+            <Metric icon={Gauge} label="AVERAGE PREDICTION CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="A system score, not a guarantee of suitability" />
           </section>
 
           <section className="overview-feature-grid">
@@ -1629,14 +1714,14 @@ function AboutPage({ onStart }) {
   return <div className="about-page">
     <Reveal><section className="about-hero"><img src="/fieldwise-mark.svg" alt="" /><div><div className="eyebrow"><span className="eyebrow-line" />ABOUT FIELDWISE</div><h1>Technology in service<br /><em>of better decisions.</em></h1><p>Fieldwise connects field measurements and local context to an existing crop classification model—clearly, and without inventing missing inputs.</p></div></section></Reveal>
     <div className="about-grid">
-      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={BrainCircuit} size={20} /></span><div><span className="panel-eyebrow">AI MODEL</span><h2>Crop classification</h2></div></div><div className="about-visual-values" title="The tuned Random Forest predicts a crop name from seven inputs. Confidence is class probability, not calibrated certainty or yield."><span><AppIcon icon={Database} size={14} />7 inputs</span><span><AppIcon icon={Sprout} size={14} />Crop name</span><span><AppIcon icon={Gauge} size={14} />Probability</span></div></article>
-      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Database} size={20} /></span><div><span className="panel-eyebrow">DATABASE</span><h2>Your saved records</h2></div></div><div className="about-visual-values" title="Recommendations and dashboard statistics use real saved records. Farmer-entered soil values and forecast weather remain separate."><span><AppIcon icon={History} size={14} />Your history</span><span><AppIcon icon={Sprout} size={14} />Measured soil</span><span><AppIcon icon={CloudRain} size={14} />Forecast separate</span></div></article>
+      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={BrainCircuit} size={20} /></span><div><span className="panel-eyebrow">FIELD INSIGHTS</span><h2>Crop recommendations</h2></div></div><div className="about-visual-values" title="Suggestions use seven measured soil and climate values. The confidence indicator is not a guarantee of suitability or yield."><span><AppIcon icon={Database} size={14} />7 measurements</span><span><AppIcon icon={Sprout} size={14} />Crop suggestion</span><span><AppIcon icon={Gauge} size={14} />Confidence</span></div></article>
+      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Database} size={20} /></span><div><span className="panel-eyebrow">YOUR FIELD RECORDS</span><h2>Your saved recommendations</h2></div></div><div className="about-visual-values" title="Your recommendations use saved field details. Farmer-entered soil values and forecast weather remain separate."><span><AppIcon icon={History} size={14} />Your history</span><span><AppIcon icon={Sprout} size={14} />Measured soil</span><span><AppIcon icon={CloudRain} size={14} />Forecast separate</span></div></article>
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={MapPin} size={20} /></span><div><span className="panel-eyebrow">LOCAL CONTEXT</span><h2>Designed for your region</h2></div></div><div className="about-visual-values" title="Location comes from GPS or place search. Open-Meteo supplies weather and regional season calendars provide metadata only."><span><AppIcon icon={LocateFixed} size={14} />GPS / search</span><span><AppIcon icon={CloudSun} size={14} />Weather</span><span><AppIcon icon={Wheat} size={14} />Season metadata</span></div></article>
-      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Layers} size={20} /></span><div><span className="panel-eyebrow">TECHNOLOGY STACK</span><h2>Built to work together</h2></div></div><ul className="tech-stack-list">
-        <li><AppIcon icon={Layers} size={16} /> React + Vite frontend</li>
-        <li><AppIcon icon={Server} size={16} /> FastAPI + Python services</li>
-        <li><AppIcon icon={Database} size={16} /> MySQL prediction history</li>
-        <li><AppIcon icon={BrainCircuit} size={16} /> Tuned Random Forest model</li>
+      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Layers} size={20} /></span><div><span className="panel-eyebrow">FIELDWISE WORKFLOW</span><h2>Your field, your context</h2></div></div><ul className="tech-stack-list">
+        <li><AppIcon icon={Layers} size={16} /> Measured soil and climate</li>
+        <li><AppIcon icon={Server} size={16} /> Local weather context</li>
+        <li><AppIcon icon={Database} size={16} /> Saved recommendations</li>
+        <li><AppIcon icon={BrainCircuit} size={16} /> Regional season information</li>
       </ul></article>
     </div>
     <section className="about-cta"><div><h2>Ready to assess your field?</h2><p>Bring your latest Soil Health Card values to start.</p></div><button className="button button-dark" onClick={onStart}>New recommendation <AppIcon icon={ArrowUpRight} size={16} /></button></section>
@@ -1743,31 +1828,31 @@ function RecommendationPage({
           <WeatherValue label="Humidity" value={weather.relative_humidity_2m == null ? "Unavailable" : `${weather.relative_humidity_2m} %`} detail="Relative humidity" />
           <WeatherValue label="Rain forecast" value={weather.daily_precipitation_sum_mm == null ? "Unavailable" : `${weather.daily_precipitation_sum_mm} mm`} detail={`${weather.daily_precipitation_date} · forecast only`} />
         </div>}
-        {weather && <label className="weather-consent"><input type="checkbox" checked={useWeatherInputs} onChange={(event) => onUseWeatherInputs(event.target.checked)} /><span title="These are modeled current conditions, not crop-cycle averages. Use them only if they represent your field.">Copy current temperature and humidity to model inputs <AppIcon icon={Info} size={14} /></span></label>}
+        {weather && <label className="weather-consent"><input type="checkbox" checked={useWeatherInputs} onChange={(event) => onUseWeatherInputs(event.target.checked)} /><span title="These are current conditions, not crop-cycle averages. Use them only if they represent your field.">Use current temperature and humidity values <AppIcon icon={Info} size={14} /></span></label>}
 
         <div className="form-section-title section-gap"><span>03</span><AppIcon className="form-section-icon" icon={Sprout} size={19} /><div><b>Soil test</b><small>Use measured values from your Soil Health Card or lab report.</small></div></div>
         <div className="form-grid soil-input-grid">{fields.filter((field) => ["N", "P", "K", "ph"].includes(field.key)).map((field) => <MeasurementField key={field.key} field={field} value={form[field.key]} onChange={onChange} />)}</div>
         <div className="form-section-title section-gap"><span>04</span><AppIcon className="form-section-icon" icon={Thermometer} size={19} /><div><b>Climate inputs</b><small>Enter crop-relevant values; weather estimates are optional.</small></div></div>
         <div className="form-grid">{fields.filter((field) => ["temperature", "humidity", "rainfall"].includes(field.key)).map((field) => <MeasurementField key={field.key} field={field} value={form[field.key]} onChange={onChange} />)}</div>
-        <p className="field-note rainfall-note" title="Enter rainfall in the model's training-data scale. A daily forecast is not a measured model input."><AppIcon icon={CloudRain} size={14} />Model rainfall is separate; the forecast is not used.</p>
+        <p className="field-note rainfall-note" title="Enter measured rainfall. A daily forecast is not a seasonal rainfall measurement."><AppIcon icon={CloudRain} size={14} />Entered rainfall is separate; the daily forecast is not used.</p>
         <div className="season-field">
           <label htmlFor="season"><AppIcon icon={Wheat} size={16} /><span>Season</span><span className="season-editable">EDITABLE</span></label>
           <p className="season-status" title={`${seasonNote} Season is saved for context only; it does not affect the model.`}>{seasonStatus}</p>
           <select id="season" value={season} onChange={(event) => onSeason(event.target.value)}><option value="">Not specified</option>{["Kharif", "Rabi", "Zaid"].map((item) => <option key={item}>{item}</option>)}</select>
         </div>
-        <div className="form-section-title section-gap"><span>05</span><AppIcon className="form-section-icon" icon={BrainCircuit} size={19} /><div><b>Recommendation method</b><small>AI discovery always runs the existing ML prediction first.</small></div></div>
+        <div className="form-section-title section-gap"><span>05</span><AppIcon className="form-section-icon" icon={BrainCircuit} size={19} /><div><b>Recommendation type</b><small>Additional crop research keeps your primary recommendation unchanged.</small></div></div>
         <fieldset className="recommendation-mode-options">
           <legend className="visually-hidden">Choose a crop recommendation method</legend>
           <label className={recommendationMode === "ml" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
             <input type="radio" name="recommendation-mode" value="ml" checked={recommendationMode === "ml"} onChange={() => onRecommendationMode("ml")} />
-            <span><b>Existing ML recommendation</b><small>Use the original 22-class Random Forest.</small></span>
+            <span><b>Standard crop recommendation</b><small>Use your measured soil and climate values.</small></span>
           </label>
           <label className={recommendationMode === "ai" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
             <input type="radio" name="recommendation-mode" value="ai" checked={recommendationMode === "ai"} onChange={() => onRecommendationMode("ai")} />
-            <span><b>AI-assisted crop discovery</b><small>Research sourced alternatives beyond the trained classes.</small></span>
+            <span><b>AI-assisted crop discovery</b><small>Research sourced alternatives for further consideration.</small></span>
           </label>
         </fieldset>
-        <p className="recommendation-mode-note">Google Search research also runs automatically when the model class probability is below 50%. This is an exploration trigger, not a validated reliability threshold. AI suggestions are separate from the model result.</p>
+        <p className="recommendation-mode-note">Sourced alternatives may be offered for further consideration. They remain separate from your primary recommendation and do not guarantee suitability.</p>
         <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}<AppIcon icon={ArrowRight} size={16} /></motion.button></div>
       </form></Reveal>
       </GeminiRecommendationTools>
@@ -1852,20 +1937,20 @@ function ResultPage({
   return (
     <motion.section className="result-layout" initial={{ opacity: 0, scale: 0.985 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.55 }}>
       <motion.div className="result-main" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.08, duration: 0.55 }}>
-        <div className="eyebrow"><span className="eyebrow-line" />YOUR MODEL RESULT</div>
+        <div className="eyebrow"><span className="eyebrow-line" />YOUR FIELD RECOMMENDATION</div>
         <div className="result-crop-hero">
           <ResultCropImage key={result.recommended_crop} crop={result.recommended_crop} />
           <div className="result-crop-copy">
             <motion.div className="result-icon" animate={{ rotate: [0, 8, -8, 0], scale: [1, 1.08, 1] }} transition={{ duration: 1.2, delay: 0.35 }}><AppIcon icon={Sprout} size={24} /></motion.div>
             <p className="result-label">RECOMMENDED CROP</p>
             <h1>{result.recommended_crop}</h1>
-            <p className="result-description">The model's highest-probability crop class for these inputs.</p>
+            <p className="result-description">A crop suggestion based on the soil and climate values you provided.</p>
           </div>
         </div>
         <div className="confidence-card">
-          <div className="confidence-heading"><IconLabel icon={Gauge}>Model class probability</IconLabel><motion.b initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }}>{percent}%</motion.b></div>
+          <div className="confidence-heading"><IconLabel icon={Gauge}>Prediction confidence</IconLabel><motion.b initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }}>{percent}%</motion.b></div>
           <div className="confidence-track"><motion.i initial={{ width: 0 }} animate={{ width: `${Math.min(100, result.confidence * 100)}%` }} transition={{ duration: 1, delay: 0.35, ease: [0.22, 1, 0.36, 1] }} /></div>
-          <small>Highest predicted class probability; not calibrated certainty or yield.</small>
+          <small>This confidence indicator is not a guarantee of suitability or yield.</small>
         </div>
         <div className="result-actions">
           <motion.button className="button button-dark" onClick={onAgain} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={17} />New recommendation</motion.button>
@@ -1880,13 +1965,13 @@ function ResultPage({
         <div className="record-row"><IconLabel icon={Wheat}>Season</IconLabel><b>{result.season || "Not specified"}</b></div>
         <div className="record-row"><IconLabel icon={CloudSun}>Current weather</IconLabel><b>{result.weather_temperature_2m == null ? "Not recorded" : `${result.weather_temperature_2m} °C`} · {result.weather_relative_humidity == null ? "—" : `${result.weather_relative_humidity}% RH`}</b></div>
         <div className="record-row"><IconLabel icon={CloudRain}>Daily rainfall forecast</IconLabel><b>{result.weather_daily_precipitation_mm == null ? "Not recorded" : `${result.weather_daily_precipitation_mm} mm · ${result.weather_daily_precipitation_date || "date unavailable"}`}</b></div>
-        <div className="season-note"><b><AppIcon icon={Wheat} size={15} />Seasonal suitability</b><p>{result.seasonal_suitability || "Not evaluated: the training data contains no seasonal suitability labels."}</p></div>
-        <section className="result-inputs" aria-label="Seven model input values">
-          <h2><AppIcon icon={FlaskConical} size={15} />MODEL INPUTS</h2>
+        <div className="season-note"><b><AppIcon icon={Wheat} size={15} />Seasonal suitability</b><p>{result.seasonal_suitability || "Seasonal crop suitability has not been evaluated."}</p></div>
+        <section className="result-inputs" aria-label="Seven field measurement values">
+          <h2><AppIcon icon={FlaskConical} size={15} />FIELD MEASUREMENTS</h2>
           <dl>{modelInputs.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
         </section>
-        <div className="season-note muted"><b><AppIcon icon={CloudRain} size={15} />Rainfall note</b><p>Model rainfall is the saved input. Daily forecast rainfall is separate and was not substituted.</p></div>
-        <div className="season-note muted"><b><AppIcon icon={Info} size={15} />Productivity / yield</b><p>Not predicted. The training dataset has no yield target.</p></div>
+        <div className="season-note muted"><b><AppIcon icon={CloudRain} size={15} />Rainfall note</b><p>Entered rainfall is shown separately from the daily forecast.</p></div>
+        <div className="season-note muted"><b><AppIcon icon={Info} size={15} />Productivity / yield</b><p>Fieldwise does not predict productivity or yield.</p></div>
       </Reveal>
       <CropDiscoveryPanel
         mlCrop={result.recommended_crop}
@@ -1914,7 +1999,7 @@ function CropDiscoveryPanel({ mlCrop, discovery, loading, error, onDiscover }) {
         <div>
           <div className="eyebrow"><span className="eyebrow-line" />AI-ASSISTED · GOOGLE SEARCH GROUNDED</div>
           <h2 id="crop-discovery-title">Explore crops beyond the model</h2>
-          <p>The Random Forest result remains <b>{mlCrop}</b>. These researched alternatives are separate AI suggestions, not model predictions.</p>
+          <p>Your primary recommendation remains <b>{mlCrop}</b>. Researched alternatives are separate suggestions and do not replace it.</p>
         </div>
         {!discovery && !loading && <button className="button button-outline" type="button" onClick={onDiscover}><AppIcon icon={Search} size={16} />Research alternatives</button>}
       </div>
@@ -1928,7 +2013,7 @@ function CropDiscoveryPanel({ mlCrop, discovery, loading, error, onDiscover }) {
         {discovery.status === "insufficient" && <button className="button button-outline" type="button" onClick={onDiscover}>Search again</button>}
         <p className="crop-discovery-disclaimer">Research is guidance to review with local agricultural extension. It does not guarantee suitability, yield, or profitability.</p>
       </>}
-      {!discovery && !loading && !error && <p className="crop-discovery-note">Search-grounded alternatives are optional. No extra crops are assumed or added to the ML result.</p>}
+      {!discovery && !loading && !error && <p className="crop-discovery-note">Research can provide sourced alternatives for you to review separately from your primary recommendation.</p>}
     </section>
   );
 }
@@ -1973,7 +2058,7 @@ function DashboardPage({ data, loading, records, recordsLoading, recordsError, t
     <div className="dashboard-page">
       <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />FIELD ANALYTICS</div><h1>Crop intelligence<br /><em>dashboard.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading || recordsLoading || timeAnalyticsLoading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
       {loading && !data ? <div className="overview-skeleton" aria-label="Loading saved data" aria-busy="true"><div /><div /><div /><div /></div> : data && <>
-        <div className="metric-grid"><Metric icon={Database} label="TOTAL PREDICTIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Saved database records" /><Metric icon={Sprout} label="MOST RECOMMENDED" value={data.top_crop || "—"} note={data.top_crop ? "In saved history" : "No crop records yet"} /><Metric icon={Wheat} label="CROPS IN HISTORY" value={data.crop_distribution.length} note="Distinct saved crop classes" /><Metric icon={Gauge} label="MEAN CLASS PROBABILITY" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="Not calibrated certainty" /></div>
+        <div className="metric-grid"><Metric icon={Database} label="TOTAL PREDICTIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Saved recommendations" /><Metric icon={Sprout} label="MOST RECOMMENDED" value={data.top_crop || "—"} note={data.top_crop ? "In saved history" : "No crop records yet"} /><Metric icon={Wheat} label="CROPS IN HISTORY" value={data.crop_distribution.length} note="Distinct crops in saved history" /><Metric icon={Gauge} label="AVERAGE CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="Not a guarantee of suitability" /></div>
         <section className="dashboard-visual-grid">
           <CropTreemap items={data.crop_distribution} />
           <PredictionConfidenceGauge value={data.average_confidence} />
@@ -2114,15 +2199,15 @@ function PredictionConfidenceGauge({ value }) {
   const percent = value == null ? null : Math.max(0, Math.min(100, value * 100));
   const offset = percent == null ? arcLength : arcLength * (1 - percent / 100);
   return <article className="overview-panel chart-panel">
-    <ChartPanelHeading eyebrow="SAVED MODEL OUTPUT" title="Mean class probability" icon={Gauge} />
+    <ChartPanelHeading eyebrow="SAVED RECOMMENDATION SCORES" title="Average confidence" icon={Gauge} />
     {percent == null ? <ChartEmptyState empty="No saved confidence values are available yet." /> : <>
-      <svg className="gauge-svg" viewBox="0 0 220 145" role="img" aria-label={`Mean saved class probability: ${percent.toFixed(1)} percent`}>
-        <title>Mean predicted class probability from saved records, not calibrated certainty</title>
+      <svg className="gauge-svg" viewBox="0 0 220 145" role="img" aria-label={`Average saved confidence: ${percent.toFixed(1)} percent`}>
+        <title>Average confidence score from saved recommendations; not a guarantee of suitability</title>
         <path d="M32 112 A78 78 0 0 1 188 112" className="gauge-track" />
         <motion.path d="M32 112 A78 78 0 0 1 188 112" className="gauge-value" strokeDasharray={arcLength} initial={reduceMotion ? false : { strokeDashoffset: arcLength }} animate={{ strokeDashoffset: offset }} transition={{ duration: reduceMotion ? 0 : 0.85, ease: "easeOut" }} />
-        <text x="110" y="99" className="gauge-percent">{percent.toFixed(1)}%</text><text x="110" y="121" className="gauge-caption">mean probability</text>
+        <text x="110" y="99" className="gauge-percent">{percent.toFixed(1)}%</text><text x="110" y="121" className="gauge-caption">average confidence</text>
       </svg>
-      <p className="gauge-note">This model score is not calibrated certainty, suitability, productivity or yield.</p>
+      <p className="gauge-note">This score is not a guarantee of crop suitability, productivity or yield.</p>
     </>}
   </article>;
 }
@@ -2158,7 +2243,7 @@ function SoilParameterRadar({ records, loading, error }) {
     <ChartPanelHeading eyebrow="RECENT SAVED SOIL INPUTS" title="Soil parameter radar" icon={FlaskConical} />
     {!records || entries.length < 2 ? <ChartEmptyState loading={loading} error={error} empty="At least two saved predictions are needed to compare soil readings." /> : <>
       <svg className="radar-svg" viewBox="0 0 360 270" role="img" aria-label={`Radar comparison of N, P, K and pH across ${entries.length} saved predictions, normalized to model input ranges`}>
-        <title>Recent saved soil readings scaled to each model feature's training range</title>
+        <title>Recent saved soil readings displayed on a common comparison scale</title>
         {[0.2, 0.4, 0.6, 0.8, 1].map((scale) => <polygon key={scale} points={gridPoints(scale)} className="radar-grid" />)}
         {soilRadarFeatures.map((feature, index) => {
           const angle = angleFor(index);
@@ -2171,7 +2256,7 @@ function SoilParameterRadar({ records, loading, error }) {
         {entries.map((record, index) => <polygon key={record.id} points={polygonFor(record)} fill={colors[index]} fillOpacity=".13" stroke={colors[index]} strokeWidth="2.5"><title>{`${record.recommended_crop} · ${new Date(record.predicted_at).toLocaleDateString()} · N ${record.nitrogen}, P ${record.phosphorus}, K ${record.potassium}, pH ${record.ph}`}</title></polygon>)}
       </svg>
       <div className="chart-legend radar-legend">{entries.map((record, index) => <span key={record.id}><i style={{ backgroundColor: colors[index] }} /><AppIcon icon={Sprout} size={13} />#{record.id} · {record.recommended_crop}</span>)}</div>
-      <small className="chart-footnote">Values are scaled within each model training range; hover a trace for raw readings.</small>
+      <small className="chart-footnote">Values are displayed on a common scale; hover a trace for raw readings.</small>
     </>}
   </article>;
 }
@@ -2210,7 +2295,7 @@ function SoilRelationshipScatter({ records, loading, error }) {
         <text x="58" y="247">{minN.toFixed(0)}</text><text x="466" y="247" textAnchor="end">{maxN.toFixed(0)}</text><text x="50" y="228" textAnchor="end">{minP.toFixed(0)}</text><text x="50" y="55" textAnchor="end">{maxP.toFixed(0)}</text>
       </svg>
       <div className="chart-legend"><i className="legend-scatter" /><AppIcon icon={CircleDot} size={14} />Each point is a saved prediction (latest {samples.length})</div>
-      <small className="chart-footnote">Axes show actual model inputs; no correlation or causal claim is inferred.</small>
+      <small className="chart-footnote">Axes show actual field measurements; no correlation or causal claim is inferred.</small>
     </>}
   </article>;
 }
@@ -2310,8 +2395,8 @@ function InteractivePredictionTimeline({ records, loading, error }) {
         return <li key={record.id} className={expanded ? "expanded" : ""}>
           <span className="timeline-node" />
           <button type="button" className="timeline-entry" aria-expanded={expanded} onClick={() => setSelectedId(expanded ? null : record.id)}>
-            <span className="timeline-date">{new Date(record.predicted_at).toLocaleString()}</span><b>{record.recommended_crop}</b><span>{(record.confidence * 100).toFixed(1)}% class probability</span>
-            {expanded && <span className="timeline-details"><span>{locationLabel(record.location_name, record.district, record.state) || "Location not recorded"} · {record.season || "Season not specified"}</span><span>N {record.nitrogen} · P {record.phosphorus} · K {record.potassium} · pH {record.ph}</span><span>{record.temperature} °C · {record.humidity}% RH · model rainfall {record.rainfall} mm</span>{record.weather_daily_precipitation_mm != null && <span>Saved daily forecast: {record.weather_daily_precipitation_mm} mm · not observed rainfall</span>}</span>}
+            <span className="timeline-date">{new Date(record.predicted_at).toLocaleString()}</span><b>{record.recommended_crop}</b><span>{(record.confidence * 100).toFixed(1)}% confidence</span>
+            {expanded && <span className="timeline-details"><span>{locationLabel(record.location_name, record.district, record.state) || "Location not recorded"} · {record.season || "Season not specified"}</span><span>N {record.nitrogen} · P {record.phosphorus} · K {record.potassium} · pH {record.ph}</span><span>{record.temperature} °C · {record.humidity}% RH · entered rainfall {record.rainfall} mm</span>{record.weather_daily_precipitation_mm != null && <span>Saved daily forecast: {record.weather_daily_precipitation_mm} mm · not observed rainfall</span>}</span>}
           </button>
         </li>;
       })}</ol>

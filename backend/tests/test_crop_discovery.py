@@ -113,7 +113,7 @@ class CropDiscoveryTests(unittest.TestCase):
                 discover_crops(self.record)
 
         self.assertEqual(raised.exception.status_code, 502)
-        self.assertIn("verifiable agricultural sources", raised.exception.detail)
+        self.assertIn("could not be verified", raised.exception.detail)
 
     def test_missing_trained_class_list_fails_closed(self):
         with patch("backend.crop_discovery._validate_api_key", return_value="test-key"):
@@ -123,6 +123,7 @@ class CropDiscoveryTests(unittest.TestCase):
                         discover_crops(self.record)
 
         self.assertEqual(raised.exception.status_code, 503)
+        self.assertNotIn("trained", raised.exception.detail.lower())
         gemini_mock.assert_not_called()
 
     def test_insufficient_evidence_returns_no_recommendations(self):

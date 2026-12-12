@@ -1,4 +1,3 @@
-import base64
 import io
 import json
 import os
@@ -14,16 +13,10 @@ from backend.gemini import (
     _call_gemini_payload,
     _extract_output_text,
     extract_report,
-    extract_voice,
     interpret_agent,
-    interpret_voice_agent,
     gemini_rate_limiter,
 )
-from backend.schemas import (
-    GeminiAgentRequest,
-    GeminiVoiceAgentRequest,
-    GeminiVoiceRequest,
-)
+from backend.schemas import GeminiAgentRequest
 
 
 class GeminiExtractionTests(unittest.TestCase):
@@ -108,16 +101,17 @@ class GeminiExtractionTests(unittest.TestCase):
         self.assertEqual(request_body["generation_config"]["max_output_tokens"], 1800)
         self.assertEqual(urlopen_mock.call_args.kwargs["timeout"], 45)
 
-    def test_audio_generation_allows_longer_multimodal_processing(self):
+    def test_web_search_allows_longer_processing(self):
         response_body = io.BytesIO(
             json.dumps({"output_text": '{"ok": true}'}).encode("utf-8")
         )
         with patch("backend.gemini.urlopen", return_value=response_body) as urlopen_mock:
             _call_gemini(
                 "test-key",
-                [{"type": "audio", "data": "AA==", "mime_type": "audio/wav"}],
+                [],
                 "test prompt",
                 schema={"type": "object"},
+                tools=[{"type": "google_search"}],
             )
 
         self.assertEqual(urlopen_mock.call_args.kwargs["timeout"], 45)
@@ -135,7 +129,7 @@ class GeminiExtractionTests(unittest.TestCase):
                 _call_gemini("test-key", [], "test prompt")
 
         self.assertEqual(raised.exception.status_code, 503)
-        self.assertIn("rate limit reached", str(raised.exception.detail))
+        self.assertIn("busy", str(raised.exception.detail))
 
     def test_report_missing_climate_values_remain_null(self):
         payload = {
@@ -225,63 +219,6 @@ class GeminiExtractionTests(unittest.TestCase):
 
         self.assertIsNone(result.season)
 
-    def test_voice_extracts_and_preserves_previous_values(self):
-        payload = {
-            "output_text": json.dumps({
-                "language": "te",
-                "transcript": "Nitrogen ninety, pH six point five",
-                "message": "Please provide temperature.",
-                "values": {
-                    "N": 90,
-                    "P": 42,
-                    "K": 43,
-                    "temperature": None,
-                    "humidity": 80,
-                    "ph": 6.5,
-                    "rainfall": 200,
-                },
-                "confidence": {},
-                "warnings": [],
-                "missing_parameters": ["temperature"],
-            })
-        }
-        response_body = io.BytesIO(json.dumps(payload).encode("utf-8"))
-        request = GeminiVoiceRequest(
-            audio_base64=base64.b64encode(b"audio").decode("ascii"),
-            mime_type="audio/webm",
-        )
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
-            with patch("backend.gemini.urlopen", return_value=response_body):
-                result = extract_voice(request)
-
-        self.assertEqual(result.language, "te")
-        self.assertEqual(result.values.N, 90)
-        self.assertIsNone(result.values.temperature)
-        self.assertEqual(result.missing_parameters, ["temperature"])
-
-    def test_voice_agent_transcribes_and_selects_action_in_one_call(self):
-        request = GeminiVoiceAgentRequest(
-            audio_base64=base64.b64encode(b"audio").decode("ascii"),
-            mime_type="audio/webm",
-            current_page="landing",
-            authenticated=False,
-        )
-        response = {
-            "language": "en",
-            "transcript": "Open my dashboard",
-            "answer": "Please sign in first.",
-            "action": "login_required",
-            "page": "dashboard",
-            "requires_confirmation": False,
-        }
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
-            with patch("backend.gemini._call_gemini", return_value=response) as call:
-                result = interpret_voice_agent(request)
-
-        self.assertEqual(result.transcript, "Open my dashboard")
-        self.assertEqual(result.action, "login_required")
-        self.assertEqual(len(call.call_args.args[1]), 1)
-
     def test_invalid_image_type_is_rejected(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
             with self.assertRaisesRegex(Exception, "JPEG, PNG or WebP"):
@@ -309,9 +246,9 @@ class GeminiExtractionTests(unittest.TestCase):
         self.assertIsNone(result.values.N)
         self.assertEqual(result.values.P, 42)
 
-    def test_missing_gemini_key_returns_configuration_error(self):
+    def test_missing_gemini_key_returns_generic_service_error(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
-            with self.assertRaisesRegex(Exception, "GEMINI_API_KEY"):
+            with self.assertRaisesRegex(Exception, "temporarily unavailable"):
                 extract_report(b"image", "image/jpeg")
 
     def test_agent_returns_only_authorized_action(self):

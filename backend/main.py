@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 import os
+from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -18,14 +20,17 @@ from .auth import (
     hash_password,
     verify_password,
 )
-from .chat import chat_endpoint
+from .chat import (
+    chat_endpoint,
+    detect_language,
+    internal_details_refusal,
+    requests_internal_details,
+)
 from .crop_discovery import discover_crops
 from .gemini import (
     extract_report,
-    extract_voice,
     gemini_rate_limiter,
     interpret_agent,
-    interpret_voice_agent,
 )
 from .database import Base, engine, get_db, migrate_prediction_history
 from .models import PredictionHistory, User
@@ -37,10 +42,6 @@ from .schemas import (
     GeminiReportResponse,
     GeminiAgentRequest,
     GeminiAgentResponse,
-    GeminiVoiceRequest,
-    GeminiVoiceResponse,
-    GeminiVoiceAgentRequest,
-    GeminiVoiceAgentResponse,
     DashboardResponse,
     HistoryItem,
     HistoryResponse,
@@ -51,6 +52,7 @@ from .schemas import (
     PredictionRequest,
     PredictionResponse,
     RegisterRequest,
+    SarvamSpeechRequest,
     SeasonResponse,
     SoilHealthResponse,
     TimeAnalyticsResponse,
@@ -59,6 +61,12 @@ from .schemas import (
 )
 from .seasons import detect_season
 from .services import get_model, predict_crop
+from .speech import (
+    close_sarvam_speech_stream,
+    proxy_sarvam_realtime,
+    speech_rate_limiter,
+    stream_sarvam_speech,
+)
 from .soil_health import analyze_soil_health
 from .weather import get_weather, reverse_geocode, search_locations
 
@@ -74,12 +82,14 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Agricultural Crop Recommendation API",
     description=(
-        "Predicts crops using the trained classifier and offers separate, optional "
-        "Google Search-grounded crop discovery. Season and yield suitability are not "
-        "predicted by the trained model."
+        "Provides crop recommendations and optional, source-grounded crop discovery. "
+        "Season and yield suitability are not guaranteed."
     ),
     version="1.0.0",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 cors_origins = [
@@ -101,13 +111,17 @@ app.add_middleware(
 )
 
 
+def _secure_cookie() -> bool:
+    return os.getenv("COOKIE_SECURE", "true").lower() == "true"
+
+
 def _set_session_cookie(response: Response, user_id: int) -> None:
     response.set_cookie(
         key=SESSION_COOKIE,
         value=create_session_token(user_id),
         max_age=SESSION_MAX_AGE,
         httponly=True,
-        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        secure=_secure_cookie(),
         samesite="lax",
         path="/",
     )
@@ -154,7 +168,7 @@ def logout(response: Response):
     response.delete_cookie(
         key=SESSION_COOKIE,
         httponly=True,
-        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        secure=_secure_cookie(),
         samesite="lax",
         path="/",
     )
@@ -170,15 +184,42 @@ def chat(payload: ChatRequest, request: Request):
     return chat_endpoint(payload, request)
 
 
-@app.post("/api/gemini/voice", response_model=GeminiVoiceResponse)
-def gemini_voice(
-    payload: GeminiVoiceRequest,
-    request: Request,
+@app.websocket("/api/voice/realtime")
+async def sarvam_voice_realtime(
+    websocket: WebSocket,
+    language_code: str = "auto",
 ):
+    client_ip = websocket.client.host if websocket.client else "unknown"
+    if not speech_rate_limiter.allow(client_ip):
+        await websocket.close(code=1013, reason="Please wait before trying voice again.")
+        return
+    await proxy_sarvam_realtime(websocket, language_code, cors_origins)
+
+
+@app.post("/api/voice/speak")
+async def sarvam_voice_speak(payload: SarvamSpeechRequest, request: Request):
     client_ip = request.client.host if request.client else "unknown"
-    if not gemini_rate_limiter.allow(client_ip):
-        raise HTTPException(status_code=429, detail="Please wait before trying voice extraction again.")
-    return extract_voice(payload)
+    if not speech_rate_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Please wait before requesting speech again.")
+
+    client, upstream = await stream_sarvam_speech(
+        payload.text,
+        payload.language_code,
+    )
+
+    async def stream_audio():
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=8192):
+                if chunk:
+                    yield chunk
+        finally:
+            await close_sarvam_speech_stream(client, upstream)
+
+    return StreamingResponse(
+        stream_audio(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/gemini/agent", response_model=GeminiAgentResponse)
@@ -186,15 +227,15 @@ def gemini_agent(payload: GeminiAgentRequest, request: Request):
     client_ip = request.client.host if request.client else "unknown"
     if not gemini_rate_limiter.allow(client_ip):
         raise HTTPException(status_code=429, detail="Please wait before trying the voice agent again.")
+    language = detect_language(payload.message)
+    if requests_internal_details(payload.message):
+        return GeminiAgentResponse(
+            answer=internal_details_refusal(language),
+            conversation_id=payload.conversation_id or str(uuid4()),
+            language=language,
+            action="answer_only",
+        )
     return interpret_agent(payload)
-
-
-@app.post("/api/gemini/voice-agent", response_model=GeminiVoiceAgentResponse)
-def gemini_voice_agent(payload: GeminiVoiceAgentRequest, request: Request):
-    client_ip = request.client.host if request.client else "unknown"
-    if not gemini_rate_limiter.allow(client_ip):
-        raise HTTPException(status_code=429, detail="Please wait before trying the voice agent again.")
-    return interpret_voice_agent(payload)
 
 
 @app.post("/api/gemini/report", response_model=GeminiReportResponse)
@@ -289,7 +330,7 @@ def create_prediction(
         rainfall=record.rainfall,
         season=record.season,
         seasonal_suitability=(
-            "Not evaluated: the training data contains no seasonal suitability labels."
+            "Seasonal crop suitability has not been evaluated."
         ),
         predicted_at=record.predicted_at,
         location_name=record.location_name,

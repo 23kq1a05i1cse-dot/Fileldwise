@@ -88,7 +88,7 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(result["daily_precipitation_sum_mm"], 4.2)
         self.assertEqual(result["daily_precipitation_date"], date(2026, 12, 10))
         self.assertAlmostEqual(result["recent_precipitation_30d_mm"], 3.0)
-        self.assertIn("not used for the prediction", result["precipitation_note"])
+        self.assertIn("not used for the recommendation", result["precipitation_note"])
         self.assertIn("not a seasonal total", result["recent_precipitation_note"])
         self.assertNotIn("rainfall", result)
 
@@ -233,7 +233,7 @@ class WeatherIntegrationTests(unittest.TestCase):
             get_weather(12.3, 76.6)
 
         self.assertEqual(raised.exception.status_code, 502)
-        self.assertIn("unexpected units", raised.exception.detail)
+        self.assertIn("incomplete", raised.exception.detail)
 
     @patch("backend.weather._get_json")
     def test_unavailable_weather_provider_returns_clear_error(self, get_json):
@@ -246,7 +246,10 @@ class WeatherIntegrationTests(unittest.TestCase):
             get_weather(12.3, 76.6)
 
         self.assertEqual(raised.exception.status_code, 502)
-        self.assertEqual(raised.exception.detail, "No weather data for this location.")
+        self.assertEqual(
+            raised.exception.detail,
+            "Weather information is unavailable for this location.",
+        )
 
 
 class SeasonCalendarTests(unittest.TestCase):
@@ -294,6 +297,28 @@ class ModelInputTests(unittest.TestCase):
         )
         self.assertEqual(observed_columns, [FEATURES, FEATURES])
         self.assertEqual((crop, confidence), ("rice", 0.8))
+
+    def test_prediction_failure_does_not_return_internal_error_details(self):
+        class FakeModel:
+            def predict(self, row):
+                raise ValueError("private model path")
+
+        values = {
+            "N": 90,
+            "P": 42,
+            "K": 43,
+            "temperature": 20.8,
+            "humidity": 82,
+            "ph": 6.5,
+            "rainfall": 202.9,
+        }
+        with patch("backend.services.get_model", return_value=FakeModel()):
+            with self.assertLogs("backend.services", level="ERROR"):
+                with self.assertRaises(HTTPException) as raised:
+                    predict_crop(values)
+
+        self.assertEqual(raised.exception.status_code, 500)
+        self.assertNotIn("private model path", raised.exception.detail)
 
     def test_coordinates_must_be_provided_as_a_pair(self):
         with self.assertRaises(ValidationError):

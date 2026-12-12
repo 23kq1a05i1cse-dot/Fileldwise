@@ -544,7 +544,7 @@ export default function GeminiRecommendationTools({
       {method === "manual" ? children : (
         <section className="gemini-photo-panel" aria-label="Photo-based recommendation">
           <div className="gemini-panel-heading">
-            <div><b>Analyze a soil-test report</b><small>Gemini extracts values; the existing Random Forest makes the crop prediction.</small></div>
+            <div><b>Analyze a soil-test report</b><small>AI extracts visible values for you to review before requesting a crop recommendation.</small></div>
           </div>
           <div className="gemini-photo-actions">
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => event.target.files?.[0] && handlePhoto(event.target.files[0])} />
@@ -766,7 +766,7 @@ export default function GeminiRecommendationTools({
                 <p className="gemini-unit-note">Detected units: {Object.entries(photoUnits).map(([key, value]) => `${key}: ${value}`).join(" · ")}</p>
               )}
               {hasOutOfRangeValues(photoValues) && (
-                <p className="gemini-error"><AlertCircle size={15} />One or more values are outside the Random Forest input range. Review and correct them before recommending.</p>
+                <p className="gemini-error"><AlertCircle size={15} />One or more values are outside the supported range. Review and correct them before recommending.</p>
               )}
               <div className="gemini-panel-actions">
                 <button type="button" className="button button-outline" onClick={() => fileInputRef.current?.click()}><RefreshCw size={16} />Replace photo</button>

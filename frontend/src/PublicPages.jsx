@@ -127,11 +127,11 @@ export function PublicLandingPage({ onNavigate }) {
             initial={reduceMotion ? false : { opacity: 0, y: 16, rotate: 2 }}
             animate={{ opacity: 1, y: 0, rotate: 0 }}
             transition={{ delay: reduceMotion ? 0 : 0.4, duration: reduceMotion ? 0 : 0.65 }}
-            aria-label="Model coverage: 22 crop classes and seven model inputs"
+            aria-label="Crop recommendations using seven measured field values"
           >
-            <span className="public-stat-kicker"><SiteIcon icon={Sprout} size={16} /> MODEL COVERAGE</span>
-            <div className="public-stat-main"><b>22</b><span>supported<br />crop classes</span></div>
-            <div className="public-stat-bottom"><span><SiteIcon icon={Check} size={15} /> Seven measured model inputs</span><span className="public-stat-sun"><SiteIcon icon={Wheat} size={19} /></span></div>
+            <span className="public-stat-kicker"><SiteIcon icon={Sprout} size={16} /> FIELD ASSESSMENT</span>
+            <div className="public-stat-main"><b>7</b><span>measured soil<br />and climate values</span></div>
+            <div className="public-stat-bottom"><span><SiteIcon icon={Check} size={15} /> Crop recommendations for your field</span><span className="public-stat-sun"><SiteIcon icon={Wheat} size={19} /></span></div>
           </motion.aside>
           <div className="public-hero-detail">
             <p>Fieldwise combines AI-driven crop recommendations, soil parameters and seasonal information to help farmers make smarter cultivation decisions.</p>
@@ -153,7 +153,7 @@ export function PublicLandingPage({ onNavigate }) {
           </div>
           <div className="public-about-copy">
             <p>Fieldwise brings measured soil values, local weather context and regional season information into one practical crop recommendation workflow.</p>
-            <p>The existing Random Forest model predicts crop names from seven inputs. Fieldwise does not invent soil data or claim to estimate yield.</p>
+            <p>Fieldwise analyzes seven measured soil and climate values to suggest a crop. It never fills in missing measurements or promises a yield.</p>
             <button className="public-inline-link" type="button" onClick={() => onNavigate("register")}>Explore your workspace <SiteIcon icon={ArrowRight} size={16} /></button>
           </div>
         </section>
@@ -166,7 +166,7 @@ export function PublicLandingPage({ onNavigate }) {
           <div className="public-feature-grid">
             <PublicFeature icon={MapPin} number="01" title="Local context" text="Use browser location or search a place, then view weather and a configurable regional season." />
             <PublicFeature icon={Sprout} number="02" title="Measured soil" text="Enter N, P, K and pH from your own soil report. Missing values are never guessed." />
-            <PublicFeature icon={BrainCircuit} number="03" title="Crop classification" text="Get a crop class from the trained Random Forest using its exact seven-feature input." />
+            <PublicFeature icon={BrainCircuit} number="03" title="Crop recommendation" text="Get a crop suggestion based on your measured soil and environmental conditions." />
           </div>
         </section>
 
@@ -177,15 +177,15 @@ export function PublicLandingPage({ onNavigate }) {
           </div>
           <div className="public-process-grid">
             <ProcessStep number="01" title="Set your location" text="Detect your position or search your town to load weather and regional season context." />
-            <ProcessStep number="02" title="Add field measurements" text="Enter the seven model inputs, using your Soil Health Card for N, P, K and pH." />
-            <ProcessStep number="03" title="Review your result" text="See the predicted crop, model probability and the saved input details in your history." />
+            <ProcessStep number="02" title="Add field measurements" text="Enter seven soil and climate values, using your Soil Health Card for N, P, K and pH." />
+            <ProcessStep number="03" title="Review your result" text="See the suggested crop, confidence indicator and saved field details in your history." />
           </div>
         </section>
 
         <section className="public-section public-crop-section" id="crop-library">
           <div className="public-section-title public-crop-title">
-            <div><span className="public-eyebrow">THE MODEL'S CROP CLASSES</span><h2>22 crops in the<br /><em>Fieldwise library.</em></h2></div>
-            <p>Browse the crop classes supported by the existing training dataset. Growing seasons vary by region.</p>
+            <div><span className="public-eyebrow">CROPS IN AGRICULTURE</span><h2>Explore the<br /><em>Fieldwise crop library.</em></h2></div>
+            <p>Browse supported crop recommendations. Growing seasons vary by region.</p>
           </div>
           <div className="public-crop-grid">
             {cropCatalog.map((crop) => (
@@ -203,7 +203,7 @@ export function PublicLandingPage({ onNavigate }) {
           <div className="public-context-intro">
             <span className="public-eyebrow">SOIL + WEATHER CONTEXT</span>
             <h2>Measured inputs.<br /><em>Clear boundaries.</em></h2>
-            <p>Current modeled weather is shown separately from the farmer-entered rainfall value used by the classifier.</p>
+            <p>Current weather is shown separately from the rainfall value entered for a recommendation.</p>
           </div>
           <div className="public-context-grid">
             <ContextCard icon={Droplets} title="Soil nutrients" text="N, P and K come from farmer-entered measurements, such as a Soil Health Card." />
@@ -215,7 +215,7 @@ export function PublicLandingPage({ onNavigate }) {
 
         <section className="public-model-band" id="model">
           <span className="public-model-icon"><SiteIcon icon={BrainCircuit} size={27} /></span>
-          <div><span className="public-eyebrow">THE EXISTING AI MODEL</span><h2>Random Forest crop classification</h2><p>Seven inputs: N, P, K, temperature, humidity, pH and rainfall. The output is a crop name and its highest class probability—not yield or productivity.</p></div>
+          <div><span className="public-eyebrow">FIELDWISE RECOMMENDATIONS</span><h2>A clearer next step for your field</h2><p>Use measured soil and climate values to explore a crop suggestion. Fieldwise does not estimate yield or guarantee an outcome.</p></div>
           <button type="button" className="public-model-button" onClick={() => onNavigate("register")}>Try Fieldwise <SiteIcon icon={ArrowRight} size={17} /></button>
         </section>
 
@@ -239,7 +239,7 @@ export function PublicLandingPage({ onNavigate }) {
         <section className="public-section public-benefits-section" id="benefits">
           <div className="public-section-title"><span className="public-eyebrow">DESIGNED FOR FARMERS</span><h2>Useful context.<br /><em>No invented certainty.</em></h2></div>
           <div className="public-benefits-list">
-            {["Use your measured soil values", "Keep forecast rainfall separate", "Review the model's actual probability", "Return to your own prediction history"].map((item) => <span key={item}><SiteIcon icon={Check} size={17} />{item}</span>)}
+            {["Use your measured soil values", "Keep forecast rainfall separate", "Review the recommendation confidence", "Return to your own prediction history"].map((item) => <span key={item}><SiteIcon icon={Check} size={17} />{item}</span>)}
           </div>
         </section>
 

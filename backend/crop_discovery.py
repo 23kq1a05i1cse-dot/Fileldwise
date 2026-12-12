@@ -222,14 +222,15 @@ def discover_crops(record: PredictionHistory) -> CropDiscoveryResponse:
     try:
         trained_classes = [str(crop) for crop in model.classes_]
     except (AttributeError, TypeError) as exc:
+        logger.exception("Crop discovery could not load supported crops.")
         raise HTTPException(
             status_code=503,
-            detail="The trained crop classes could not be verified for AI discovery.",
+            detail="Additional crop suggestions are temporarily unavailable.",
         ) from exc
     if not trained_classes:
         raise HTTPException(
             status_code=503,
-            detail="The trained crop classes could not be verified for AI discovery.",
+            detail="Additional crop suggestions are temporarily unavailable.",
         )
     model_classes = {
         _normalise_crop_name(crop)
@@ -313,7 +314,7 @@ def discover_crops(record: PredictionHistory) -> CropDiscoveryResponse:
         )
         raise HTTPException(
             status_code=502,
-            detail="Google Search did not return verifiable agricultural sources. No AI crop suggestions were provided.",
+            detail="Additional crop suggestions could not be verified, so none were added.",
         )
 
     try:
@@ -323,12 +324,12 @@ def discover_crops(record: PredictionHistory) -> CropDiscoveryResponse:
     except ValidationError as exc:
         raise HTTPException(
             status_code=502,
-            detail="Gemini returned an invalid crop discovery response. Please retry.",
+            detail="Additional crop suggestions could not be processed. Please retry.",
         ) from exc
 
     if output.status not in {"grounded", "insufficient"}:
         raise HTTPException(
             status_code=502,
-            detail="Gemini returned an unsupported crop discovery status.",
+            detail="Additional crop suggestions could not be processed. Please retry.",
         )
     return _to_response(output, sources, model_classes)

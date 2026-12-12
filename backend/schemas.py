@@ -57,6 +57,31 @@ class ChatResponse(BaseModel):
     conversation_id: str
 
 
+class SarvamSpeechRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3500)
+    language_code: Literal[
+        "bn-IN",
+        "en-IN",
+        "gu-IN",
+        "hi-IN",
+        "kn-IN",
+        "ml-IN",
+        "mr-IN",
+        "od-IN",
+        "pa-IN",
+        "ta-IN",
+        "te-IN",
+    ]
+
+    @field_validator("text")
+    @classmethod
+    def validate_speech_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Enter text to synthesize.")
+        return normalized
+
+
 class GeminiExtractedValues(BaseModel):
     N: float | None = Field(default=None, ge=0, le=140, allow_inf_nan=False)
     P: float | None = Field(default=None, ge=5, le=145, allow_inf_nan=False)
@@ -73,23 +98,6 @@ class GeminiExtractedValues(BaseModel):
     rainfall: float | None = Field(
         default=None, ge=20.21126747, le=298.5601175, allow_inf_nan=False
     )
-
-
-class GeminiVoiceRequest(BaseModel):
-    audio_base64: str = Field(min_length=1, max_length=20_000_000)
-    mime_type: str = Field(pattern=r"^audio/(webm|mp4|mpeg|wav|ogg)$")
-    language: str | None = Field(default=None, max_length=16)
-    previous_values: GeminiExtractedValues | None = None
-
-
-class GeminiVoiceResponse(BaseModel):
-    language: str
-    transcript: str
-    message: str
-    values: GeminiExtractedValues
-    confidence: dict[str, float | None] = Field(default_factory=dict)
-    warnings: list[str] = Field(default_factory=list)
-    missing_parameters: list[str] = Field(default_factory=list)
 
 
 class GeminiReportResponse(BaseModel):
@@ -136,22 +144,6 @@ class GeminiAgentResponse(BaseModel):
     values: GeminiExtractedValues | None = None
     missing_parameters: list[str] = Field(default_factory=list)
     requires_confirmation: bool = False
-
-
-class GeminiVoiceAgentRequest(GeminiVoiceRequest):
-    history: list[GeminiAgentTurn] = Field(default_factory=list, max_length=4)
-    conversation_id: str | None = Field(
-        default=None,
-        min_length=8,
-        max_length=80,
-        pattern=r"^[A-Za-z0-9_-]+$",
-    )
-    current_page: str = Field(default="landing", max_length=40)
-    authenticated: bool = False
-
-
-class GeminiVoiceAgentResponse(GeminiAgentResponse):
-    transcript: str
 
 
 class PredictionRequest(BaseModel):
