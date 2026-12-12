@@ -212,6 +212,32 @@ class PredictionResponse(BaseModel):
     weather_source: str | None = None
 
 
+class CropDiscoverySource(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class CropDiscoveryRecommendation(BaseModel):
+    crop_name: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=600)
+    soil_compatibility: str = Field(min_length=1, max_length=600)
+    weather_compatibility: str = Field(min_length=1, max_length=600)
+    suitable_season: str = Field(min_length=1, max_length=200)
+    soil_requirements: str = Field(min_length=1, max_length=400)
+    water_requirements: str = Field(min_length=1, max_length=400)
+    regional_suitability: str = Field(min_length=1, max_length=400)
+    advantages: list[str] = Field(max_length=4)
+    limitations: list[str] = Field(max_length=4)
+    sources: list[CropDiscoverySource] = Field(max_length=8)
+
+
+class CropDiscoveryResponse(BaseModel):
+    status: Literal["grounded", "insufficient"]
+    note: str = Field(min_length=1, max_length=600)
+    recommendations: list[CropDiscoveryRecommendation] = Field(max_length=4)
+    sources: list[CropDiscoverySource] = Field(max_length=20)
+
+
 class HistoryItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

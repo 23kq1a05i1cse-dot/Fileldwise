@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from backend.gemini import (
     _call_gemini,
+    _call_gemini_payload,
     _extract_output_text,
     extract_report,
     extract_voice,
@@ -84,6 +85,28 @@ class GeminiExtractionTests(unittest.TestCase):
                 "max_output_tokens": 512,
             },
         )
+
+    def test_google_search_requests_disable_storage_and_include_grounding_tool(self):
+        response_body = io.BytesIO(
+            json.dumps({"output_text": '{"ok": true}'}).encode("utf-8")
+        )
+        with patch("backend.gemini.urlopen", return_value=response_body) as urlopen_mock:
+            _call_gemini_payload(
+                "test-key",
+                [],
+                "research crop suitability",
+                schema={"type": "object"},
+                tools=[{"type": "google_search"}],
+                store=False,
+                max_output_tokens=1800,
+            )
+
+        request = urlopen_mock.call_args.args[0]
+        request_body = json.loads(request.data)
+        self.assertEqual(request_body["tools"], [{"type": "google_search"}])
+        self.assertFalse(request_body["store"])
+        self.assertEqual(request_body["generation_config"]["max_output_tokens"], 1800)
+        self.assertEqual(urlopen_mock.call_args.kwargs["timeout"], 45)
 
     def test_audio_generation_allows_longer_multimodal_processing(self):
         response_body = io.BytesIO(

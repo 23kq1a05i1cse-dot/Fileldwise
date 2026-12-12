@@ -19,6 +19,7 @@ from .auth import (
     verify_password,
 )
 from .chat import chat_endpoint
+from .crop_discovery import discover_crops
 from .gemini import (
     extract_report,
     extract_voice,
@@ -32,6 +33,7 @@ from .schemas import (
     AuthResponse,
     ChatRequest,
     ChatResponse,
+    CropDiscoveryResponse,
     GeminiReportResponse,
     GeminiAgentRequest,
     GeminiAgentResponse,
@@ -72,8 +74,9 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Agricultural Crop Recommendation API",
     description=(
-        "Recommends crops using the trained classifier. "
-        "Season and yield suitability are not predicted by this model."
+        "Predicts crops using the trained classifier and offers separate, optional "
+        "Google Search-grounded crop discovery. Season and yield suitability are not "
+        "predicted by the trained model."
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -301,6 +304,33 @@ def create_prediction(
         weather_current_time=record.weather_current_time,
         weather_source=record.weather_source,
     )
+
+
+@app.post(
+    "/api/predictions/{record_id}/crop-discovery",
+    response_model=CropDiscoveryResponse,
+)
+def discover_prediction_crops(
+    record_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not gemini_rate_limiter.allow(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait before requesting crop discovery again.",
+        )
+    record = db.scalar(
+        select(PredictionHistory).where(
+            PredictionHistory.id == record_id,
+            PredictionHistory.user_id == current_user.id,
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Prediction record not found.")
+    return discover_crops(record)
 
 
 @app.get("/api/history", response_model=HistoryResponse)

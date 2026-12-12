@@ -18,6 +18,8 @@ The recommendation form can use browser geolocation or search Indian locations b
 
 Current 2 m temperature and relative humidity are shown as Open-Meteo modeled current conditions; a farmer must opt in before copying them into the model fields. The displayed daily precipitation is forecast context only: it is stored separately and is never substituted for the model's `rainfall` input. Enter model rainfall and soil N/P/K/pH from a suitable measurement/report; soil values are never guessed or auto-filled.
 
+AI-assisted crop discovery is a separate, optional research step; the existing Random Forest and its 22 classes remain unchanged. The form always saves the original model prediction first. Discovery runs when selected, or automatically when the model's highest class probability is below 50%; this is an exploratory trigger, not a validated reliability threshold. Gemini uses Google Search grounding with stateless requests, and the UI only displays crops linked to source URLs returned by Gemini's grounding citations. If grounding or verifiable sources are unavailable, the saved model result remains available and an explicit error is shown. AI suggestions are not saved as Random Forest predictions and do not guarantee crop suitability, yield, or profit. Set `GEMINI_API_KEY` in `.env` to enable this feature.
+
 ## Project layout
 
 ```text
@@ -104,6 +106,7 @@ First visits open the welcome screen at `/`; **Get Started** opens the public la
 - `GET /api/weather?latitude=12.3&longitude=76.6` — current temperature/humidity/condition code and the separate daily precipitation forecast
 - `GET /api/seasons/detect?state=Karnataka&as_of=2026-12-10` — regional calendar result (date is optional)
 - `POST /api/predictions` — authenticated; validates inputs, predicts, and stores the real prediction for the current user
+- `POST /api/predictions/{record_id}/crop-discovery` — authenticated; uses the saved model inputs and Google Search-grounded Gemini research to return cited alternatives outside the trained classes
 - `GET /api/history?limit=20&offset=0` — authenticated; newest predictions belonging to the current user
 - `GET /api/history/{record_id}` — authenticated; one of the current user's records by database ID
 - `GET /api/history/{record_id}/soil-health` — authenticated; evidence-limited N/P/K and pH display plus verified manufacturer product references; does not invent fertilizer rates

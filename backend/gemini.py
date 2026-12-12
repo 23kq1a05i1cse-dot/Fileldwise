@@ -404,6 +404,34 @@ def _call_gemini(
     previous_values: dict | None = None,
     language: str | None = None,
     schema: dict | None = None,
+    tools: list[dict] | None = None,
+    store: bool | None = None,
+    max_output_tokens: int = 512,
+) -> dict:
+    payload = _call_gemini_payload(
+        api_key,
+        input_parts,
+        prompt,
+        previous_values=previous_values,
+        language=language,
+        schema=schema,
+        tools=tools,
+        store=store,
+        max_output_tokens=max_output_tokens,
+    )
+    return _parse_json(_extract_output_text(payload))
+
+
+def _call_gemini_payload(
+    api_key: str,
+    input_parts: list[dict],
+    prompt: str,
+    previous_values: dict | None = None,
+    language: str | None = None,
+    schema: dict | None = None,
+    tools: list[dict] | None = None,
+    store: bool | None = None,
+    max_output_tokens: int = 512,
 ) -> dict:
     previous_text = ""
     if previous_values:
@@ -425,7 +453,7 @@ def _call_gemini(
         "generation_config": {
             "thinking_level": "low",
             "thinking_summaries": "none",
-            "max_output_tokens": 512,
+            "max_output_tokens": max_output_tokens,
         },
         "response_format": {
             "type": "text",
@@ -433,6 +461,11 @@ def _call_gemini(
             "schema": schema or EXTRACTION_SCHEMA,
         },
     }
+    if tools is not None:
+        body["tools"] = tools
+    if store is not None:
+        body["store"] = store
+
     request = Request(
         GEMINI_INTERACTION_URL,
         data=json.dumps(body).encode("utf-8"),
@@ -444,7 +477,11 @@ def _call_gemini(
         method="POST",
     )
     try:
-        timeout = 45 if any(part.get("type") == "audio" for part in input_parts) else 25
+        timeout = (
+            45
+            if tools or any(part.get("type") == "audio" for part in input_parts)
+            else 25
+        )
         with urlopen(request, timeout=timeout) as response:
             response_body = response.read()
     except HTTPError as exc:
@@ -470,7 +507,7 @@ def _call_gemini(
         logger.warning("Gemini returned a non-JSON response.")
         raise HTTPException(status_code=502, detail="Gemini returned an invalid response.") from exc
 
-    return _parse_json(_extract_output_text(payload))
+    return payload
 
 
 def _normalize_extraction(data: dict) -> GeminiExtractedValues:

@@ -70,6 +70,7 @@ const fields = [
 ];
 
 const emptyForm = Object.fromEntries(fields.map(({ key }) => [key, ""]));
+const AI_DISCOVERY_TRIGGER_PROBABILITY = 0.5;
 const pagePaths = {
   welcome: "/welcome",
   landing: "/",
@@ -187,9 +188,14 @@ export default function App() {
   const [weather, setWeather] = useState(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [useWeatherInputs, setUseWeatherInputs] = useState(false);
+  const [recommendationMode, setRecommendationMode] = useState("ml");
   const [result, setResult] = useState(null);
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
+  const [cropDiscovery, setCropDiscovery] = useState(null);
+  const [cropDiscoveryLoading, setCropDiscoveryLoading] = useState(false);
+  const [cropDiscoveryError, setCropDiscoveryError] = useState("");
+  const cropDiscoveryRequestId = useRef(0);
   const [dashboard, setDashboard] = useState(null);
   const [analyticsRecords, setAnalyticsRecords] = useState(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -234,6 +240,10 @@ export default function App() {
       const route = routeFromPath();
       setPage(route.page);
       setResultRecordId(route.recordId);
+      cropDiscoveryRequestId.current += 1;
+      setCropDiscovery(null);
+      setCropDiscoveryLoading(false);
+      setCropDiscoveryError("");
       setError("");
       setAuthError("");
       window.scrollTo({ top: 0, behavior: "auto" });
@@ -735,10 +745,35 @@ export default function App() {
       payload.weather_source = predictionWeather?.source ?? null;
       const { data } = await api.post("/predictions", payload);
       openPredictionRecord(data.id);
+      if (
+        recommendationMode === "ai" ||
+        data.confidence < AI_DISCOVERY_TRIGGER_PROBABILITY
+      ) {
+        void requestCropDiscovery(data.id);
+      }
     } catch (requestError) {
       throw new Error(friendlyError(requestError));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function requestCropDiscovery(recordId) {
+    const requestId = ++cropDiscoveryRequestId.current;
+    setCropDiscovery(null);
+    setCropDiscoveryError("");
+    setCropDiscoveryLoading(true);
+    try {
+      const { data } = await api.post(`/predictions/${recordId}/crop-discovery`);
+      if (requestId === cropDiscoveryRequestId.current) setCropDiscovery(data);
+    } catch (requestError) {
+      if (requestId === cropDiscoveryRequestId.current) {
+        setCropDiscoveryError(friendlyError(requestError));
+      }
+    } finally {
+      if (requestId === cropDiscoveryRequestId.current) {
+        setCropDiscoveryLoading(false);
+      }
     }
   }
 
@@ -768,6 +803,10 @@ export default function App() {
     setError("");
     setAuthError("");
     setResultRecordId(null);
+    cropDiscoveryRequestId.current += 1;
+    setCropDiscovery(null);
+    setCropDiscoveryLoading(false);
+    setCropDiscoveryError("");
     if (nextPage === "landing") {
       try {
         window.localStorage.setItem("fieldwise-welcome-complete", "true");
@@ -913,6 +952,10 @@ export default function App() {
     setError("");
     setResult(null);
     setResultError("");
+    cropDiscoveryRequestId.current += 1;
+    setCropDiscovery(null);
+    setCropDiscoveryLoading(false);
+    setCropDiscoveryError("");
     setResultRecordId(id);
     setPage("result");
     window.history.pushState({ page: "result", recordId: id }, "", `/predictions/${id}`);
@@ -1017,6 +1060,7 @@ export default function App() {
               {page === "recommend" && <RecommendationPage
                 form={form}
                 states={indianStates}
+                recommendationMode={recommendationMode}
                 season={season}
                 seasonNote={seasonNote}
                 seasonDetectionStatus={seasonDetectionStatus}
@@ -1059,6 +1103,7 @@ export default function App() {
                   setSeasonDetectionStatus(value ? "manual" : "none");
                 }}
                 onSubmit={submitPrediction}
+                onRecommendationMode={setRecommendationMode}
                 onSubmitExtracted={submitPredictionValues}
                 onDetectPhotoLocation={detectPhotoLocation}
                 onSearchPhotoLocation={searchPhotoLocation}
@@ -1067,7 +1112,17 @@ export default function App() {
                 manualMethodVersion={manualMethodVersion}
               />}
               {page === "result" && resultLoading && <div className="loading-state" role="status">Loading saved prediction…</div>}
-              {page === "result" && !resultLoading && result && <ResultPage result={result} onAgain={() => navigate("recommend")} onHistory={() => navigate("history")} onSaveArea={savePredictionArea} loadSoilHealth={loadPredictionSoilHealth} />}
+              {page === "result" && !resultLoading && result && <ResultPage
+                result={result}
+                cropDiscovery={cropDiscovery}
+                cropDiscoveryLoading={cropDiscoveryLoading}
+                cropDiscoveryError={cropDiscoveryError}
+                onDiscover={() => requestCropDiscovery(result.id)}
+                onAgain={() => navigate("recommend")}
+                onHistory={() => navigate("history")}
+                onSaveArea={savePredictionArea}
+                loadSoilHealth={loadPredictionSoilHealth}
+              />}
               {page === "result" && !resultLoading && !result && <UnavailablePredictionPage message={resultError || "This prediction record is unavailable."} onHistory={() => navigate("history")} />}
               {page === "dashboard" && <DashboardPage
                 data={dashboard}
@@ -1591,6 +1646,7 @@ function AboutPage({ onStart }) {
 function RecommendationPage({
   form,
   states,
+  recommendationMode,
   season,
   seasonNote,
   seasonDetectionStatus,
@@ -1613,6 +1669,7 @@ function RecommendationPage({
   onChange,
   onSeason,
   onSubmit,
+  onRecommendationMode,
   onSubmitExtracted,
   onDetectPhotoLocation,
   onSearchPhotoLocation,
@@ -1698,6 +1755,19 @@ function RecommendationPage({
           <p className="season-status" title={`${seasonNote} Season is saved for context only; it does not affect the model.`}>{seasonStatus}</p>
           <select id="season" value={season} onChange={(event) => onSeason(event.target.value)}><option value="">Not specified</option>{["Kharif", "Rabi", "Zaid"].map((item) => <option key={item}>{item}</option>)}</select>
         </div>
+        <div className="form-section-title section-gap"><span>05</span><AppIcon className="form-section-icon" icon={BrainCircuit} size={19} /><div><b>Recommendation method</b><small>AI discovery always runs the existing ML prediction first.</small></div></div>
+        <fieldset className="recommendation-mode-options">
+          <legend className="visually-hidden">Choose a crop recommendation method</legend>
+          <label className={recommendationMode === "ml" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
+            <input type="radio" name="recommendation-mode" value="ml" checked={recommendationMode === "ml"} onChange={() => onRecommendationMode("ml")} />
+            <span><b>Existing ML recommendation</b><small>Use the original 22-class Random Forest.</small></span>
+          </label>
+          <label className={recommendationMode === "ai" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
+            <input type="radio" name="recommendation-mode" value="ai" checked={recommendationMode === "ai"} onChange={() => onRecommendationMode("ai")} />
+            <span><b>AI-assisted crop discovery</b><small>Research sourced alternatives beyond the trained classes.</small></span>
+          </label>
+        </fieldset>
+        <p className="recommendation-mode-note">Google Search research also runs automatically when the model class probability is below 50%. This is an exploration trigger, not a validated reliability threshold. AI suggestions are separate from the model result.</p>
         <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}<AppIcon icon={ArrowRight} size={16} /></motion.button></div>
       </form></Reveal>
       </GeminiRecommendationTools>
@@ -1758,7 +1828,17 @@ function UnavailablePredictionPage({ message, onHistory }) {
   </section>;
 }
 
-function ResultPage({ result, onAgain, onHistory, onSaveArea, loadSoilHealth }) {
+function ResultPage({
+  result,
+  cropDiscovery,
+  cropDiscoveryLoading,
+  cropDiscoveryError,
+  onDiscover,
+  onAgain,
+  onHistory,
+  onSaveArea,
+  loadSoilHealth,
+}) {
   const percent = (result.confidence * 100).toFixed(1);
   const modelInputs = [
     ["Nitrogen (N)", result.nitrogen],
@@ -1808,6 +1888,13 @@ function ResultPage({ result, onAgain, onHistory, onSaveArea, loadSoilHealth }) 
         <div className="season-note muted"><b><AppIcon icon={CloudRain} size={15} />Rainfall note</b><p>Model rainfall is the saved input. Daily forecast rainfall is separate and was not substituted.</p></div>
         <div className="season-note muted"><b><AppIcon icon={Info} size={15} />Productivity / yield</b><p>Not predicted. The training dataset has no yield target.</p></div>
       </Reveal>
+      <CropDiscoveryPanel
+        mlCrop={result.recommended_crop}
+        discovery={cropDiscovery}
+        loading={cropDiscoveryLoading}
+        error={cropDiscoveryError}
+        onDiscover={onDiscover}
+      />
       <Suspense fallback={<p className="soil-health-loading" role="status">Loading soil health section…</p>}>
         <SoilHealthFertilizerPanel
           result={result}
@@ -1817,6 +1904,67 @@ function ResultPage({ result, onAgain, onHistory, onSaveArea, loadSoilHealth }) 
         />
       </Suspense>
     </motion.section>
+  );
+}
+
+function CropDiscoveryPanel({ mlCrop, discovery, loading, error, onDiscover }) {
+  return (
+    <section className="crop-discovery-panel" aria-labelledby="crop-discovery-title">
+      <div className="crop-discovery-heading">
+        <div>
+          <div className="eyebrow"><span className="eyebrow-line" />AI-ASSISTED · GOOGLE SEARCH GROUNDED</div>
+          <h2 id="crop-discovery-title">Explore crops beyond the model</h2>
+          <p>The Random Forest result remains <b>{mlCrop}</b>. These researched alternatives are separate AI suggestions, not model predictions.</p>
+        </div>
+        {!discovery && !loading && <button className="button button-outline" type="button" onClick={onDiscover}><AppIcon icon={Search} size={16} />Research alternatives</button>}
+      </div>
+      {loading && <div className="crop-discovery-status" role="status" aria-busy="true"><span className="crop-discovery-spinner" />Researching regional crop guidance and verifying sources…</div>}
+      {error && !loading && <div className="crop-discovery-error" role="alert"><p>{error}</p><button className="button button-outline" type="button" onClick={onDiscover}>Retry research</button></div>}
+      {discovery && !loading && <>
+        <p className={discovery.status === "insufficient" ? "crop-discovery-note insufficient" : "crop-discovery-note"}>{discovery.note}</p>
+        {discovery.recommendations.length > 0 && <div className="crop-discovery-grid">
+          {discovery.recommendations.map((crop) => <CropDiscoveryCard key={crop.crop_name} crop={crop} />)}
+        </div>}
+        {discovery.status === "insufficient" && <button className="button button-outline" type="button" onClick={onDiscover}>Search again</button>}
+        <p className="crop-discovery-disclaimer">Research is guidance to review with local agricultural extension. It does not guarantee suitability, yield, or profitability.</p>
+      </>}
+      {!discovery && !loading && !error && <p className="crop-discovery-note">Search-grounded alternatives are optional. No extra crops are assumed or added to the ML result.</p>}
+    </section>
+  );
+}
+
+function CropDiscoveryCard({ crop }) {
+  return (
+    <article className="crop-discovery-card">
+      <div className="crop-discovery-card-heading">
+        <div className="crop-discovery-image">
+          <img
+            src={getCropImageSrc(crop.crop_name)}
+            alt={`${crop.crop_name} illustration`}
+            loading="lazy"
+            decoding="async"
+            onError={(event) => {
+              if (event.currentTarget.getAttribute("src") !== CROP_FALLBACK_IMAGE) {
+                event.currentTarget.src = CROP_FALLBACK_IMAGE;
+              }
+            }}
+          />
+        </div>
+        <div><span className="crop-discovery-badge">AI-ASSISTED</span><h3>{crop.crop_name}</h3></div>
+      </div>
+      <p className="crop-discovery-reason">{crop.reason}</p>
+      <dl className="crop-discovery-details">
+        <div><dt>Soil compatibility</dt><dd>{crop.soil_compatibility}</dd></div>
+        <div><dt>Weather compatibility</dt><dd>{crop.weather_compatibility}</dd></div>
+        <div><dt>Season</dt><dd>{crop.suitable_season}</dd></div>
+        <div><dt>Soil requirements</dt><dd>{crop.soil_requirements}</dd></div>
+        <div><dt>Water needs</dt><dd>{crop.water_requirements}</dd></div>
+        <div><dt>Regional suitability</dt><dd>{crop.regional_suitability}</dd></div>
+      </dl>
+      {crop.advantages.length > 0 && <div className="crop-discovery-list"><b>Potential advantages</b><ul>{crop.advantages.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+      {crop.limitations.length > 0 && <div className="crop-discovery-list limitations"><b>Limitations to check</b><ul>{crop.limitations.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+      {crop.sources.length > 0 && <div className="crop-discovery-sources"><b>Research sources</b>{crop.sources.map((source) => <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a>)}</div>}
+    </article>
   );
 }
 
