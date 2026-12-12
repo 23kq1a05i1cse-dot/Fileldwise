@@ -23,9 +23,6 @@ frontend/.env.*
 credentials.json
 secrets.json
 
-# Generated model can be recreated from the tracked dataset and training script
-crop_recommendation_model.pkl
-
 # Frontend dependencies and generated build output
 node_modules/
 dist/

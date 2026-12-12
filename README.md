@@ -34,7 +34,7 @@ requirements-test.txt    Python dependencies for backend tests
 .env.example             Local MySQL/API configuration template
 ```
 
-The backend loads `crop_recommendation_model.pkl` once during startup. The training script writes the artifact beside itself; the model file is ignored by Git because it can be regenerated from the dataset. FastAPI startup requires both the trained model and a reachable configured MySQL database. On startup, it creates the `users` table and updates existing `prediction_history` tables additively with nullable location/weather and land-area metadata and a nullable owner column. Existing records are retained; legacy records without an owner remain unassigned and are not exposed to newly registered accounts.
+The trained `crop_recommendation_model.pkl` artifact is included so the backend can load the classifier without retraining. The training script can regenerate it from the included dataset. FastAPI startup requires the trained model and a reachable configured MySQL database. On startup, it creates the `users` table and updates existing `prediction_history` tables additively with nullable location/weather and land-area metadata and a nullable owner column. Existing records are retained; legacy records without an owner remain unassigned and are not exposed to newly registered accounts.
 
 Authentication uses an HttpOnly, SameSite=Lax signed session cookie. Set `FIELDWISE_AUTH_SECRET` to a random secret in `.env` so sessions remain valid across backend restarts. `COOKIE_SECURE=false` is for local HTTP only; set it to `true` when the app is served over HTTPS. `FIELDWISE_CORS_ORIGINS` is a comma-separated allowlist for the frontend origins.
 
