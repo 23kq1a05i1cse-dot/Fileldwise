@@ -89,7 +89,7 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL printed in the terminal (normally <http://localhost:5173>). The default API URL is `http://127.0.0.1:8000/api`; set `VITE_API_URL` in a `frontend/.env.local` file only if you use a different backend URL.
+Open the Vite URL printed in the terminal (normally <http://localhost:5173>). By default, the API uses the same hostname as the Vite page on port `8000`, so session cookies work for both `localhost` and `127.0.0.1`. Set `VITE_API_URL` in a `frontend/.env.local` file only if you use a different backend URL.
 
 First visits open the welcome screen at `/`; **Get Started** opens the public landing page. Use its Login/Register links to create an account. Successful authentication redirects to `/workspace`; private workspace routes redirect to `/login` when signed out.
 

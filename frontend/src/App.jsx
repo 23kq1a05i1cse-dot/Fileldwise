@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import axios from "axios";
+import { api } from "./api.js";
 import { CROP_FALLBACK_IMAGE, getCropImageSrc } from "./cropImages.js";
 import { cropCatalog } from "./cropCatalog.js";
 import { AuthPage, PublicLandingPage, WelcomePage } from "./PublicPages.jsx";
@@ -48,8 +48,6 @@ import {
   Wheat,
 } from "lucide-react";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
-const api = axios.create({ baseURL: API_URL, timeout: 12000, withCredentials: true });
 const SoilHealthFertilizerPanel = lazy(() => import("./SoilHealthFertilizerPanel.jsx"));
 const soilHealthRequests = new Map();
 

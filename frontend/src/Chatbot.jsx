@@ -10,9 +10,8 @@ import {
   X,
 } from "lucide-react";
 import "./chatbot.css";
+import { API_BASE_URL } from "./api.js";
 
-const CHAT_API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 const STORAGE_KEY = "fieldwise-chat-history";
 const CONVERSATION_KEY = "fieldwise-chat-conversation";
 
@@ -128,7 +127,7 @@ export default function FieldwiseChatbot({
     setIsTyping(true);
 
     try {
-      const response = await fetch(`${CHAT_API_URL}/chat`, {
+      const response = await fetch(`${API_BASE_URL}/chat`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -177,7 +176,7 @@ export default function FieldwiseChatbot({
     if (!audioBase64 || isTyping) return;
     setIsTyping(true);
     try {
-      const response = await fetch(`${CHAT_API_URL}/gemini/voice-agent`, {
+      const response = await fetch(`${API_BASE_URL}/gemini/voice-agent`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },

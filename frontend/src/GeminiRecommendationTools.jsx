@@ -24,9 +24,7 @@ import {
 } from "lucide-react";
 import "./gemini-tools.css";
 import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
-
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+import { API_BASE_URL } from "./api.js";
 const PARAMETER_FIELDS = [
   ["N", "Nitrogen (N)", "0–140"],
   ["P", "Phosphorus (P)", "5–145"],
@@ -408,7 +406,7 @@ export default function GeminiRecommendationTools({
     try {
       const formData = new FormData();
       formData.append("file", photoFile);
-      const response = await fetch(`${API_URL}/gemini/report`, {
+      const response = await fetch(`${API_BASE_URL}/gemini/report`, {
         method: "POST",
         credentials: "include",
         body: formData,
