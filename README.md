@@ -96,6 +96,7 @@ First visits open the welcome screen at `/`; **Get Started** opens the public la
 ## API
 
 - `GET /api/health` — API process status
+- `POST /api/chat` — Fieldwise assistant; recent context is capped at two turns, and standalone non-time-sensitive answers are cached in memory for up to 10 minutes
 - `POST /api/auth/register`, `POST /api/auth/login` — create an account or start a session
 - `GET /api/auth/me`, `POST /api/auth/logout` — inspect or end the current session
 - `GET /api/locations/search?q=Mysuru%2C%20Karnataka` — Open-Meteo location matches filtered to India

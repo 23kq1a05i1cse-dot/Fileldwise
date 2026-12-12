@@ -1,5 +1,6 @@
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,8 @@ from .schemas import ChatRequest, ChatResponse
 SARVAM_CHAT_URL = "https://api.sarvam.ai/v2/chat/completions"
 SARVAM_CHAT_MODEL = "sarvam-105b"
 MAX_CHAT_OUTPUT_TOKENS = 300
+MAX_CACHED_CHAT_RESPONSES = 128
+CHAT_RESPONSE_CACHE_TTL = timedelta(minutes=10)
 REFUSAL_MESSAGE = (
     "I'm the Fieldwise AI Assistant. I can help you with Fieldwise website "
     "features, crop recommendations and navigation. Please ask me something "
@@ -193,7 +196,7 @@ class RateLimiter:
 
 
 class ConversationStore:
-    def __init__(self, max_messages: int = 8, ttl_minutes: int = 30):
+    def __init__(self, max_messages: int = 4, ttl_minutes: int = 30):
         self.max_messages = max_messages
         self.ttl = timedelta(minutes=ttl_minutes)
         self._conversations: dict[str, tuple[datetime, deque[dict]]] = {}
@@ -217,12 +220,47 @@ class ConversationStore:
             self._conversations[conversation_id] = (now, history)
 
 
+class ChatResponseCache:
+    def __init__(self, max_entries: int = MAX_CACHED_CHAT_RESPONSES):
+        self.max_entries = max_entries
+        self._responses: OrderedDict[tuple[str, str, str], tuple[datetime, str]] = OrderedDict()
+        self._lock = Lock()
+
+    def get(self, message: str, knowledge: str) -> str | None:
+        key = _chat_cache_key(message, knowledge)
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            cached = self._responses.get(key)
+            if cached is None:
+                return None
+            created_at, answer = cached
+            if now - created_at > CHAT_RESPONSE_CACHE_TTL:
+                del self._responses[key]
+                return None
+            self._responses.move_to_end(key)
+            return answer
+
+    def put(self, message: str, knowledge: str, answer: str) -> None:
+        key = _chat_cache_key(message, knowledge)
+        with self._lock:
+            self._responses[key] = (datetime.now(timezone.utc), answer)
+            self._responses.move_to_end(key)
+            while len(self._responses) > self.max_entries:
+                self._responses.popitem(last=False)
+
+
 rate_limiter = RateLimiter()
 conversation_store = ConversationStore()
+chat_response_cache = ChatResponseCache()
 
 
 def _normalized(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def _chat_cache_key(message: str, knowledge: str) -> tuple[str, str, str]:
+    message_hash = hashlib.sha256(_normalized(message).encode("utf-8")).hexdigest()
+    return SARVAM_CHAT_MODEL, message_hash, knowledge
 
 
 def detect_language(question: str) -> str:
@@ -316,6 +354,18 @@ def retrieve_knowledge(question: str) -> str:
             else KNOWLEDGE_SECTIONS[name]
         )
     return "\n\n".join(sections)
+
+
+def _is_cacheable_question(question: str) -> bool:
+    normalized = _normalized(question)
+    return (
+        normalized.isascii()
+        and len(normalized) <= 160
+        and not re.search(
+            r"\b(today|tomorrow|now|current|currently|latest|weather|forecast|price|cost)\b",
+            normalized,
+        )
+    )
 
 
 def _system_prompt() -> str:
@@ -429,6 +479,13 @@ def chat_endpoint(
 
     conversation_id = payload.conversation_id or str(uuid4())
     history = conversation_store.get(conversation_id)
+    if not history and _is_cacheable_question(payload.message):
+        cached_answer = chat_response_cache.get(payload.message, knowledge)
+        if cached_answer is not None:
+            conversation_store.append(conversation_id, "user", payload.message)
+            conversation_store.append(conversation_id, "assistant", cached_answer)
+            return ChatResponse(answer=cached_answer, conversation_id=conversation_id)
+
     messages = [
         {"role": "system", "content": _system_prompt()},
         {"role": "system", "content": f"FIELDWISE KNOWLEDGE BASE:\n{knowledge}"},
@@ -436,6 +493,8 @@ def chat_endpoint(
         {"role": "user", "content": payload.message},
     ]
     answer = _call_sarvam(api_key, conversation_id, messages)
+    if not history and _is_cacheable_question(payload.message):
+        chat_response_cache.put(payload.message, knowledge, answer)
     conversation_store.append(conversation_id, "user", payload.message)
     conversation_store.append(conversation_id, "assistant", answer)
     return ChatResponse(answer=answer, conversation_id=conversation_id)

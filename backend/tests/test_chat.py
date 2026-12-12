@@ -10,6 +10,7 @@ from backend.chat import (
     detect_language,
     refusal_message,
     conversation_store,
+    chat_response_cache,
     rate_limiter,
     retrieve_knowledge,
     validate_scope,
@@ -65,6 +66,7 @@ class ChatEndpointTests(unittest.TestCase):
     def setUp(self):
         rate_limiter._requests.clear()
         conversation_store._conversations.clear()
+        chat_response_cache._responses.clear()
         self.request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
 
     def test_unrelated_question_returns_fixed_refusal_without_api_call(self):
@@ -126,7 +128,7 @@ class ChatEndpointTests(unittest.TestCase):
             "assistant",
         )
 
-    def test_chat_context_keeps_only_recent_four_turns(self):
+    def test_chat_context_keeps_only_recent_two_turns(self):
         conversation_id = "recent-context-test"
         with patch.dict(os.environ, {"SARVAM_API_KEY": "test-key"}):
             with patch("backend.chat._call_sarvam", return_value="Concise answer.") as mocked:
@@ -141,11 +143,45 @@ class ChatEndpointTests(unittest.TestCase):
 
         messages = mocked.call_args.args[2]
         history = messages[2:-1]
-        self.assertEqual(len(messages), 11)
-        self.assertFalse(any("turn 0" in message["content"] for message in history))
-        self.assertFalse(any("turn 1" in message["content"] for message in history))
-        self.assertTrue(any("turn 2" in message["content"] for message in history))
+        self.assertEqual(len(messages), 7)
+        self.assertFalse(any("turn 2" in message["content"] for message in history))
+        self.assertTrue(any("turn 4" in message["content"] for message in history))
         self.assertTrue(any("turn 5" in message["content"] for message in history))
+        self.assertIn("turn 6", messages[-1]["content"])
+
+    def test_repeated_standalone_question_uses_short_lived_cached_answer(self):
+        with patch.dict(os.environ, {"SARVAM_API_KEY": "test-key"}):
+            with patch(
+                "backend.chat._call_sarvam",
+                return_value="Use the Register page to create an account.",
+            ) as mocked:
+                first = chat_endpoint(ChatRequest(message="How do I register?"), self.request)
+                second = chat_endpoint(ChatRequest(message="How do I register?"), self.request)
+
+        self.assertEqual(first.answer, second.answer)
+        mocked.assert_called_once()
+
+    def test_time_sensitive_questions_are_not_cached(self):
+        with patch.dict(os.environ, {"SARVAM_API_KEY": "test-key"}):
+            with patch("backend.chat._call_sarvam", return_value="Check your local forecast.") as mocked:
+                for _ in range(2):
+                    chat_endpoint(
+                        ChatRequest(message="What is the weather today?"),
+                        self.request,
+                    )
+
+        self.assertEqual(mocked.call_count, 2)
+
+    def test_non_english_questions_are_not_cached(self):
+        with patch.dict(os.environ, {"SARVAM_API_KEY": "test-key"}):
+            with patch("backend.chat._call_sarvam", return_value="సమాచారం.") as mocked:
+                for _ in range(2):
+                    chat_endpoint(
+                        ChatRequest(message="ఈ రోజు వాతావరణం ఎలా ఉంది?"),
+                        self.request,
+                    )
+
+        self.assertEqual(mocked.call_count, 2)
 
 
 if __name__ == "__main__":
