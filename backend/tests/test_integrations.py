@@ -1,0 +1,337 @@
+import unittest
+from datetime import date, timedelta
+from unittest.mock import Mock, patch
+
+import numpy as np
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from backend.schemas import PredictionRequest
+from backend.main import get_history_record
+from backend.models import PredictionHistory, User
+from backend.seasons import detect_season
+from backend.services import FEATURES, predict_crop
+from backend.weather import (
+    _search_nominatim,
+    get_weather,
+    reverse_geocode,
+    search_locations,
+)
+
+
+class WeatherIntegrationTests(unittest.TestCase):
+    @patch("backend.weather._get_nominatim_payload")
+    def test_reverse_geocoding_returns_place_district_and_state(self, get_payload):
+        get_payload.return_value = {
+            "name": "Vallur",
+            "display_name": "Vallur, Prakasam, Andhra Pradesh, India",
+            "address": {
+                "village": "Vallur",
+                "state_district": "Prakasam",
+                "state": "Andhra Pradesh",
+                "country_code": "in",
+            },
+        }
+
+        result = reverse_geocode(15.43087, 80.04359)
+
+        self.assertEqual(result["name"], "Vallur")
+        self.assertEqual(result["district"], "Prakasam")
+        self.assertEqual(result["state"], "Andhra Pradesh")
+        self.assertEqual(result["latitude"], 15.43087)
+        get_payload.assert_called_once()
+
+    @patch("backend.weather._get_json")
+    def test_weather_values_keep_current_conditions_separate_from_daily_forecast(
+        self, get_json
+    ):
+        current_date = date(2026, 12, 10)
+        dates = [
+            (current_date - timedelta(days=offset)).isoformat()
+            for offset in range(30, -1, -1)
+        ]
+        get_json.return_value = {
+            "latitude": 12.3,
+            "longitude": 76.6,
+            "timezone": "Asia/Kolkata",
+            "current": {
+                "time": "2026-12-10T09:00",
+                "temperature_2m": 25.0,
+                "relative_humidity_2m": 70,
+                "weather_code": 2,
+                "wind_speed_10m": 12.5,
+                "rain": 0.2,
+                "precipitation": 0.4,
+            },
+            "current_units": {
+                "temperature_2m": "°C",
+                "relative_humidity_2m": "%",
+                "wind_speed_10m": "m/s",
+                "rain": "mm",
+                "precipitation": "mm",
+            },
+            "daily": {
+                "time": dates,
+                "precipitation_sum": [0.1] * 30 + [4.2],
+            },
+            "daily_units": {"precipitation_sum": "mm"},
+        }
+
+        result = get_weather(12.3, 76.6)
+
+        self.assertEqual(result["temperature_2m"], 25.0)
+        self.assertEqual(result["relative_humidity_2m"], 70)
+        self.assertEqual(result["weather_code"], 2)
+        self.assertEqual(result["wind_speed_10m"], 12.5)
+        self.assertEqual(result["current_rain_mm"], 0.2)
+        self.assertEqual(result["current_precipitation_mm"], 0.4)
+        self.assertEqual(result["daily_precipitation_sum_mm"], 4.2)
+        self.assertEqual(result["daily_precipitation_date"], date(2026, 12, 10))
+        self.assertAlmostEqual(result["recent_precipitation_30d_mm"], 3.0)
+        self.assertIn("not used for the prediction", result["precipitation_note"])
+        self.assertIn("not a seasonal total", result["recent_precipitation_note"])
+        self.assertNotIn("rainfall", result)
+
+    @patch("backend.weather._get_json")
+    def test_incomplete_rainfall_history_is_not_used_as_a_30_day_total(self, get_json):
+        get_json.return_value = {
+            "latitude": 12.3,
+            "longitude": 76.6,
+            "current": {
+                "time": "2026-12-10T09:00",
+                "temperature_2m": 25.0,
+                "relative_humidity_2m": 70,
+            },
+            "current_units": {
+                "temperature_2m": "°C",
+                "relative_humidity_2m": "%",
+            },
+            "daily": {"time": ["2026-12-10"], "precipitation_sum": [4.2]},
+            "daily_units": {"precipitation_sum": "mm"},
+        }
+
+        result = get_weather(12.3, 76.6)
+
+        self.assertEqual(result["daily_precipitation_sum_mm"], 4.2)
+        self.assertIsNone(result["recent_precipitation_30d_mm"])
+
+    @patch("backend.weather._get_json")
+    def test_manual_location_results_are_limited_to_india(self, get_json):
+        get_json.return_value = {
+            "results": [
+                {
+                    "id": 1,
+                    "name": "Mysuru",
+                    "country_code": "IN",
+                    "latitude": 12.3,
+                    "longitude": 76.6,
+                    "admin1": "Karnataka",
+                    "admin2": "Mysuru",
+                },
+                {
+                    "id": 2,
+                    "name": "Mysore",
+                    "country_code": "US",
+                    "latitude": 43.0,
+                    "longitude": -90.0,
+                },
+            ]
+        }
+
+        results = search_locations("Mysuru")
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["country_code"], "IN")
+
+    @patch("backend.weather._get_nominatim_payload")
+    def test_nominatim_search_resolves_village_district_and_state(self, get_payload):
+        get_payload.return_value = [
+            {
+                "place_id": 123,
+                "name": "Hyderabad",
+                "lat": "17.2999850",
+                "lon": "78.4434738",
+                "address": {
+                    "village": "Hyderabad",
+                    "state_district": "Ranga Reddy",
+                    "state": "Telangana",
+                    "country_code": "in",
+                },
+            }
+        ]
+
+        results = _search_nominatim("Hyderabad, Ranga Reddy, Telangana")
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["name"], "Hyderabad")
+        self.assertEqual(results[0]["admin2"], "Ranga Reddy")
+        self.assertEqual(results[0]["admin1"], "Telangana")
+        self.assertAlmostEqual(results[0]["latitude"], 17.299985)
+        self.assertAlmostEqual(results[0]["longitude"], 78.4434738)
+
+    @patch("backend.weather._get_nominatim_payload")
+    def test_nominatim_keeps_poi_names_distinct_from_parent_city(self, get_payload):
+        get_payload.return_value = [
+            {
+                "place_id": 123,
+                "name": "Hyderabad",
+                "lat": "17.2999850",
+                "lon": "78.4434738",
+                "address": {
+                    "city": "Hyderabad",
+                    "state_district": "Ranga Reddy",
+                    "state": "Telangana",
+                    "country_code": "in",
+                },
+            },
+            {
+                "place_id": 124,
+                "name": "University of Hyderabad",
+                "lat": "17.4530357",
+                "lon": "78.3270312",
+                "address": {
+                    "city": "Hyderabad",
+                    "state_district": "Ranga Reddy",
+                    "state": "Telangana",
+                    "country_code": "in",
+                },
+            },
+            {
+                "place_id": 125,
+                "name": "Quarry Trek",
+                "lat": "17.4394751",
+                "lon": "78.3219615",
+                "address": {
+                    "city": "Hyderabad",
+                    "state_district": "Ranga Reddy",
+                    "state": "Telangana",
+                    "country_code": "in",
+                },
+            },
+        ]
+
+        results = _search_nominatim("Hyderabad, Ranga Reddy, Telangana")
+
+        self.assertEqual(
+            [result["name"] for result in results],
+            ["Hyderabad", "University of Hyderabad", "Quarry Trek"],
+        )
+
+    @patch("backend.weather._get_json")
+    def test_weather_unit_mismatch_is_reported(self, get_json):
+        get_json.return_value = {
+            "current": {"time": "2026-12-10T09:00"},
+            "current_units": {
+                "temperature_2m": "°F",
+                "relative_humidity_2m": "%",
+            },
+            "daily": {"time": ["2026-12-10"], "precipitation_sum": [1.0]},
+            "daily_units": {"precipitation_sum": "mm"},
+        }
+
+        with self.assertRaises(HTTPException) as raised:
+            get_weather(12.3, 76.6)
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertIn("unexpected units", raised.exception.detail)
+
+    @patch("backend.weather._get_json")
+    def test_unavailable_weather_provider_returns_clear_error(self, get_json):
+        get_json.return_value = {
+            "error": True,
+            "reason": "No weather data for this location.",
+        }
+
+        with self.assertRaises(HTTPException) as raised:
+            get_weather(12.3, 76.6)
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(raised.exception.detail, "No weather data for this location.")
+
+
+class SeasonCalendarTests(unittest.TestCase):
+    def test_same_date_can_detect_different_regional_seasons(self):
+        as_of = date(2026, 5, 15)
+
+        self.assertEqual(detect_season("Assam", as_of)["detected_season"], "Kharif")
+        self.assertEqual(detect_season("Kerala", as_of)["detected_season"], "Zaid")
+
+    def test_unconfigured_region_does_not_guess_a_season(self):
+        result = detect_season("Unknown state", date(2026, 8, 1))
+
+        self.assertIsNone(result["detected_season"])
+        self.assertIsNone(result["region"])
+
+
+class ModelInputTests(unittest.TestCase):
+    def test_prediction_preserves_the_existing_feature_order(self):
+        observed_columns = []
+
+        class FakeModel:
+            def predict(self, row):
+                observed_columns.append(list(row.columns))
+                return ["rice"]
+
+            def predict_proba(self, row):
+                observed_columns.append(list(row.columns))
+                return np.array([[0.2, 0.8]])
+
+        values = {
+            "N": 90,
+            "P": 42,
+            "K": 43,
+            "temperature": 20.8,
+            "humidity": 82,
+            "ph": 6.5,
+            "rainfall": 202.9,
+        }
+        with patch("backend.services.get_model", return_value=FakeModel()):
+            crop, confidence = predict_crop(values)
+
+        self.assertEqual(
+            FEATURES,
+            ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"],
+        )
+        self.assertEqual(observed_columns, [FEATURES, FEATURES])
+        self.assertEqual((crop, confidence), ("rice", 0.8))
+
+    def test_coordinates_must_be_provided_as_a_pair(self):
+        with self.assertRaises(ValidationError):
+            PredictionRequest(
+                N=90,
+                P=42,
+                K=43,
+                temperature=20.8,
+                humidity=82,
+                ph=6.5,
+                rainfall=202.9,
+                latitude=12.3,
+            )
+
+
+class PredictionHistoryEndpointTests(unittest.TestCase):
+    def test_record_lookup_returns_the_requested_database_record(self):
+        record = PredictionHistory(id=42, user_id=7, recommended_crop="mango")
+        user = User(id=7, email="farmer@example.com")
+        db = Mock()
+        db.scalar.return_value = record
+
+        result = get_history_record(record_id=42, db=db, current_user=user)
+
+        db.scalar.assert_called_once()
+        self.assertIs(result, record)
+
+    def test_missing_record_returns_not_found(self):
+        user = User(id=7, email="farmer@example.com")
+        db = Mock()
+        db.scalar.return_value = None
+
+        with self.assertRaises(HTTPException) as raised:
+            get_history_record(record_id=404, db=db, current_user=user)
+
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertEqual(raised.exception.detail, "Prediction record not found.")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,84 @@
+{
+  "regions": {
+    "north": {
+      "seasons": {
+        "Kharif": { "start": "06-01", "end": "10-31" },
+        "Rabi": { "start": "11-01", "end": "03-15" },
+        "Zaid": { "start": "03-16", "end": "05-31" }
+      }
+    },
+    "south": {
+      "seasons": {
+        "Kharif": { "start": "06-01", "end": "11-15" },
+        "Rabi": { "start": "11-16", "end": "03-31" },
+        "Zaid": { "start": "04-01", "end": "05-31" }
+      }
+    },
+    "east": {
+      "seasons": {
+        "Kharif": { "start": "06-01", "end": "10-31" },
+        "Rabi": { "start": "11-01", "end": "03-15" },
+        "Zaid": { "start": "03-16", "end": "05-31" }
+      }
+    },
+    "northeast": {
+      "seasons": {
+        "Kharif": { "start": "05-01", "end": "10-31" },
+        "Rabi": { "start": "11-01", "end": "03-15" },
+        "Zaid": { "start": "03-16", "end": "04-30" }
+      }
+    },
+    "west": {
+      "seasons": {
+        "Kharif": { "start": "07-01", "end": "10-31" },
+        "Rabi": { "start": "11-01", "end": "03-15" },
+        "Zaid": { "start": "03-16", "end": "06-30" }
+      }
+    },
+    "central": {
+      "seasons": {
+        "Kharif": { "start": "06-01", "end": "10-31" },
+        "Rabi": { "start": "11-01", "end": "03-15" },
+        "Zaid": { "start": "03-16", "end": "05-31" }
+      }
+    }
+  },
+  "states": {
+    "Andhra Pradesh": "south",
+    "Arunachal Pradesh": "northeast",
+    "Assam": "northeast",
+    "Bihar": "east",
+    "Chhattisgarh": "central",
+    "Goa": "south",
+    "Gujarat": "west",
+    "Haryana": "north",
+    "Himachal Pradesh": "north",
+    "Jharkhand": "east",
+    "Karnataka": "south",
+    "Kerala": "south",
+    "Madhya Pradesh": "central",
+    "Maharashtra": "west",
+    "Manipur": "northeast",
+    "Meghalaya": "northeast",
+    "Mizoram": "northeast",
+    "Nagaland": "northeast",
+    "Odisha": "east",
+    "Punjab": "north",
+    "Rajasthan": "west",
+    "Sikkim": "northeast",
+    "Tamil Nadu": "south",
+    "Telangana": "south",
+    "Tripura": "northeast",
+    "Uttar Pradesh": "north",
+    "Uttarakhand": "north",
+    "West Bengal": "east",
+    "Andaman and Nicobar Islands": "south",
+    "Chandigarh": "north",
+    "Dadra and Nagar Haveli and Daman and Diu": "west",
+    "Delhi": "north",
+    "Jammu and Kashmir": "north",
+    "Ladakh": "north",
+    "Lakshadweep": "south",
+    "Puducherry": "south"
+  }
+}

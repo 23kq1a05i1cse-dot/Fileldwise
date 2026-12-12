@@ -1,0 +1,35 @@
+from pathlib import Path
+
+import joblib
+import pandas as pd
+from fastapi import HTTPException
+
+FEATURES = ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"]
+MODEL_PATH = Path(__file__).resolve().parents[1] / "crop_recommendation_model.pkl"
+
+_model = None
+
+
+def get_model():
+    global _model
+    if _model is None:
+        if not MODEL_PATH.is_file():
+            raise RuntimeError(
+                f"Trained model not found at {MODEL_PATH}. "
+                "Run the existing training script first."
+            )
+        _model = joblib.load(MODEL_PATH)
+    return _model
+
+
+def predict_crop(values: dict) -> tuple[str, float]:
+    model = get_model()
+    row = pd.DataFrame([{feature: values[feature] for feature in FEATURES}])
+    try:
+        crop = str(model.predict(row)[0])
+        confidence = float(model.predict_proba(row)[0].max())
+    except (AttributeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Model prediction failed: {exc}"
+        ) from exc
+    return crop, confidence

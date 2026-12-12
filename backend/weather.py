@@ -1,0 +1,358 @@
+import json
+import math
+import os
+import time
+from datetime import date, timedelta
+from functools import lru_cache
+from json import JSONDecodeError
+from threading import Lock
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from fastapi import HTTPException
+
+
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+REVERSE_GEOCODING_URL = os.getenv(
+    "REVERSE_GEOCODING_URL", "https://nominatim.openstreetmap.org/reverse"
+)
+NOMINATIM_SEARCH_URL = os.getenv(
+    "NOMINATIM_SEARCH_URL", "https://nominatim.openstreetmap.org/search"
+)
+PRECIPITATION_NOTE = (
+    "Open-Meteo daily forecast in mm. It is not the model's seasonal rainfall "
+    "input and is not used for the prediction."
+)
+RECENT_PRECIPITATION_NOTE = (
+    "Rainfall total for the 30 complete days before the current local date. "
+    "This is recent rainfall, not a seasonal total; verify it before prediction."
+)
+_nominatim_lock = Lock()
+_last_nominatim_request_at = 0.0
+
+
+def _get_json_payload(url: str, provider: str) -> dict | list:
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "FieldwiseCropAdvisor/1.0 (http://127.0.0.1:5173/)",
+            "Referer": "http://127.0.0.1:5173/",
+        },
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read())
+        if not isinstance(payload, (dict, list)):
+            raise HTTPException(
+                status_code=502, detail=f"{provider} returned an unexpected response."
+            )
+        return payload
+    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{provider} could not be reached. Please try again.",
+        ) from exc
+    except (JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(
+            status_code=502, detail=f"{provider} returned an unreadable response."
+        ) from exc
+
+
+def _get_json(url: str, provider: str = "Open-Meteo") -> dict:
+    payload = _get_json_payload(url, provider)
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=502, detail=f"{provider} returned an unexpected response."
+        )
+    return payload
+
+
+def _get_nominatim_payload(url: str) -> dict | list:
+    global _last_nominatim_request_at
+    with _nominatim_lock:
+        delay = 1.0 - (time.monotonic() - _last_nominatim_request_at)
+        if delay > 0:
+            time.sleep(delay)
+        _last_nominatim_request_at = time.monotonic()
+        return _get_json_payload(url, "OpenStreetMap Nominatim")
+
+
+def reverse_geocode(latitude: float, longitude: float) -> dict:
+    details = dict(_cached_reverse_geocode(round(latitude, 4), round(longitude, 4)))
+    details["latitude"] = latitude
+    details["longitude"] = longitude
+    return details
+
+
+@lru_cache(maxsize=256)
+def _cached_reverse_geocode(latitude: float, longitude: float) -> dict:
+    params = urlencode(
+        {
+            "lat": latitude,
+            "lon": longitude,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "zoom": 13,
+            "accept-language": "en",
+        }
+    )
+    payload = _get_nominatim_payload(f"{REVERSE_GEOCODING_URL}?{params}")
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="OpenStreetMap Nominatim returned an unexpected address response.",
+        )
+
+    address = payload.get("address", {})
+    if not address:
+        raise HTTPException(
+            status_code=404, detail="No address could be resolved for these coordinates."
+        )
+
+    locality = (
+        address.get("city")
+        or address.get("town")
+        or address.get("village")
+        or address.get("hamlet")
+        or address.get("municipality")
+        or address.get("suburb")
+        or payload.get("name")
+    )
+    return {
+        "name": locality or "GPS location",
+        "district": (
+            address.get("state_district")
+            or address.get("county")
+            or address.get("district")
+            or address.get("city_district")
+            or ""
+        ),
+        "state": address.get("state", ""),
+        "country_code": address.get("country_code", "").upper(),
+        "latitude": latitude,
+        "longitude": longitude,
+        "display_name": payload.get("display_name", ""),
+    }
+
+
+def search_locations(query: str) -> list[dict]:
+    query = query.strip()
+    nominatim_error = None
+    if "," in query:
+        try:
+            results = _search_nominatim(query)
+            if results:
+                return results
+        except HTTPException as exc:
+            nominatim_error = exc
+
+    params = urlencode(
+        {
+            "name": query,
+            "count": 10,
+            "language": "en",
+            "format": "json",
+            "countryCode": "IN",
+        }
+    )
+    try:
+        payload = _get_json(f"{GEOCODING_URL}?{params}")
+    except HTTPException:
+        if nominatim_error:
+            raise nominatim_error
+        return _search_nominatim(query)
+    if payload.get("error"):
+        if nominatim_error:
+            raise nominatim_error
+        return _search_nominatim(query)
+
+    results = [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "admin1": item.get("admin1"),
+            "admin2": item.get("admin2"),
+            "country_code": item["country_code"],
+            "latitude": item["latitude"],
+            "longitude": item["longitude"],
+        }
+        for item in payload.get("results", [])
+        if item.get("country_code") == "IN"
+        and {"id", "name", "latitude", "longitude", "country_code"} <= item.keys()
+    ]
+    if results:
+        return results
+    if nominatim_error:
+        raise nominatim_error
+    return _search_nominatim(query)
+
+
+def _search_nominatim(query: str) -> list[dict]:
+    params = urlencode(
+        {
+            "q": query,
+            "format": "jsonv2",
+            "addressdetails": 1,
+            "limit": 5,
+            "countrycodes": "in",
+            "accept-language": "en",
+        }
+    )
+    payload = _get_nominatim_payload(f"{NOMINATIM_SEARCH_URL}?{params}")
+    if not isinstance(payload, list):
+        raise HTTPException(
+            status_code=502,
+            detail="OpenStreetMap Nominatim returned an unexpected search response.",
+        )
+
+    results = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        address = item.get("address")
+        if (
+            not isinstance(address, dict)
+            or str(address.get("country_code") or "").lower() != "in"
+        ):
+            continue
+        try:
+            latitude = float(item["lat"])
+            longitude = float(item["lon"])
+            location_id = int(item.get("place_id") or item["osm_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            continue
+        locality = item.get("name") or (
+            address.get("village")
+            or address.get("city")
+            or address.get("town")
+            or address.get("hamlet")
+            or address.get("municipality")
+            or address.get("suburb")
+        )
+        if not locality:
+            continue
+        results.append(
+            {
+                "id": location_id,
+                "name": locality,
+                "admin1": address.get("state"),
+                "admin2": (
+                    address.get("state_district")
+                    or address.get("county")
+                    or address.get("district")
+                    or address.get("city_district")
+                ),
+                "country_code": "IN",
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+        )
+    return results
+
+
+def get_weather(latitude: float, longitude: float) -> dict:
+    params = urlencode(
+        {
+            "latitude": latitude,
+            "longitude": longitude,
+            "current": (
+                "temperature_2m,relative_humidity_2m,weather_code,"
+                "wind_speed_10m,rain,precipitation"
+            ),
+            "daily": "precipitation_sum",
+            "timezone": "auto",
+            "forecast_days": 1,
+            "past_days": 30,
+            "temperature_unit": "celsius",
+            "wind_speed_unit": "ms",
+            "precipitation_unit": "mm",
+        }
+    )
+    payload = _get_json(f"{FORECAST_URL}?{params}")
+    if payload.get("error"):
+        reason = payload.get("reason", "Weather data is unavailable for this location.")
+        raise HTTPException(status_code=502, detail=reason)
+
+    current = payload.get("current", {})
+    current_units = payload.get("current_units", {})
+    daily = payload.get("daily", {})
+    daily_units = payload.get("daily_units", {})
+    dates = daily.get("time", [])
+    precipitation = daily.get("precipitation_sum", [])
+    if (
+        not current.get("time")
+        or not dates
+        or not precipitation
+        or current_units.get("temperature_2m") != "°C"
+        or current_units.get("relative_humidity_2m") != "%"
+        or daily_units.get("precipitation_sum") != "mm"
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail="Weather data is incomplete or returned in unexpected units.",
+        )
+    try:
+        current_date = date.fromisoformat(current["time"].split("T", 1)[0])
+        current_date_index = dates.index(current_date.isoformat())
+        precipitation_date = date.fromisoformat(dates[current_date_index])
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=502, detail="Weather data included an invalid forecast date."
+        ) from exc
+    except (AttributeError, IndexError) as exc:
+        raise HTTPException(
+            status_code=502, detail="Weather data did not include today's rainfall."
+        ) from exc
+
+    return {
+        "latitude": payload["latitude"],
+        "longitude": payload["longitude"],
+        "timezone": payload.get("timezone", "auto"),
+        "current_time": current["time"],
+        "temperature_2m": current.get("temperature_2m"),
+        "relative_humidity_2m": current.get("relative_humidity_2m"),
+        "weather_code": current.get("weather_code"),
+        "wind_speed_10m": current.get("wind_speed_10m"),
+        "current_rain_mm": current.get("rain"),
+        "current_precipitation_mm": current.get("precipitation"),
+        "daily_precipitation_sum_mm": precipitation[current_date_index],
+        "daily_precipitation_date": precipitation_date,
+        "recent_precipitation_30d_mm": _recent_precipitation_total(
+            dates, precipitation, current_date
+        ),
+        "source": "Open-Meteo",
+        "precipitation_note": PRECIPITATION_NOTE,
+        "recent_precipitation_note": RECENT_PRECIPITATION_NOTE,
+    }
+
+
+def _recent_precipitation_total(
+    dates: list[str], precipitation: list[float | None], current_date: date
+) -> float | None:
+    start_date = current_date - timedelta(days=30)
+    daily_totals: dict[date, float] = {}
+    for day_text, amount in zip(dates, precipitation):
+        try:
+            day = date.fromisoformat(day_text)
+            value = float(amount)
+        except (TypeError, ValueError):
+            continue
+        if start_date <= day < current_date and math.isfinite(value) and value >= 0:
+            daily_totals[day] = value
+
+    expected_days = {
+        start_date + timedelta(days=offset)
+        for offset in range(30)
+    }
+    if not expected_days.issubset(daily_totals):
+        return None
+    return sum(daily_totals[day] for day in expected_days)

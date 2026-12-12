@@ -1,0 +1,425 @@
+.gemini-recommendation-tools{
+  display:grid;
+  gap:16px;
+  margin-bottom:22px;
+}
+.gemini-method-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:12px;
+}
+.gemini-method-grid>button{
+  min-height:86px;
+  display:grid;
+  grid-template-columns:42px minmax(0,1fr) auto;
+  align-items:center;
+  gap:12px;
+  padding:16px;
+  border:1px solid #dce4d5;
+  border-radius:14px;
+  background:#f8faf4;
+  color:#2e4b36;
+  text-align:left;
+  cursor:pointer;
+  transition:transform .18s ease,border-color .18s ease,background .18s ease;
+}
+.gemini-method-grid>button:hover,
+.gemini-method-grid>button.active{
+  transform:translateY(-2px);
+  border-color:#789668;
+  background:#eef3e8;
+}
+.gemini-method-grid>button>span{
+  width:42px;
+  height:42px;
+  display:grid;
+  place-items:center;
+  border-radius:12px;
+  background:#dce9d2;
+  color:#4e7550;
+}
+.gemini-method-grid div,
+.gemini-panel-heading>div{
+  display:grid;
+  gap:4px;
+}
+.gemini-method-grid b,
+.gemini-panel-heading b{
+  font-size:13px;
+}
+.gemini-method-grid small,
+.gemini-panel-heading small{
+  color:#6b7867;
+  font-size:10px;
+  line-height:1.4;
+}
+.gemini-photo-panel{
+  display:grid;
+  gap:15px;
+  padding:18px;
+  border:1px solid #dce4d5;
+  border-radius:14px;
+  background:#fbfcf7;
+}
+.gemini-photo-context{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:12px;
+}
+.gemini-photo-location,
+.gemini-photo-weather{
+  display:grid;
+  align-content:start;
+  gap:12px;
+  min-width:0;
+  padding:14px;
+  border:1px solid #e1e8db;
+  border-radius:12px;
+  background:#f7f9f3;
+}
+.gemini-context-heading{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  color:#54764d;
+}
+.gemini-context-heading>div{
+  display:grid;
+  gap:3px;
+}
+.gemini-context-heading b{
+  color:#344e38;
+  font-size:12px;
+}
+.gemini-context-heading small{
+  color:#758171;
+  font-size:9px;
+}
+.gemini-photo-location-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:9px;
+}
+.gemini-photo-location-grid label{
+  display:grid;
+  gap:5px;
+  min-width:0;
+}
+.gemini-photo-location-grid label:last-child{
+  grid-column:1/-1;
+}
+.gemini-photo-location-grid label>span{
+  color:#586754;
+  font-size:9px;
+  font-weight:700;
+}
+.gemini-photo-location-grid input,
+.gemini-photo-location-grid select,
+.gemini-photo-season select{
+  width:100%;
+  min-width:0;
+  height:38px;
+  padding:0 10px;
+  border:1px solid #d5dfce;
+  border-radius:8px;
+  background:#fff;
+  color:#294431;
+  font-size:11px;
+}
+.gemini-photo-location .gemini-photo-actions{
+  gap:8px;
+}
+.gemini-context-location,
+.gemini-context-note,
+.gemini-weather-note{
+  margin:0;
+  color:#677362;
+  font-size:9px;
+  line-height:1.5;
+}
+.gemini-report-meta{
+  display:flex;
+  flex-wrap:wrap;
+  gap:7px 12px;
+  padding:8px 10px;
+  border:1px solid #e1e8db;
+  border-radius:8px;
+  background:#fff;
+}
+.gemini-report-meta span{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  color:#586754;
+  font-size:9px;
+}
+.gemini-report-meta svg{
+  color:#63855d;
+}
+.gemini-context-loading{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  color:#4e7051;
+}
+.gemini-photo-location-results{
+  display:grid;
+  gap:6px;
+  max-height:150px;
+  overflow:auto;
+}
+.gemini-photo-location-results button{
+  display:grid;
+  gap:3px;
+  padding:8px 10px;
+  border:1px solid #dce5d6;
+  border-radius:8px;
+  background:#fff;
+  color:#344e38;
+  text-align:left;
+  cursor:pointer;
+}
+.gemini-photo-location-results button:hover{
+  border-color:#83a276;
+  background:#eef4e9;
+}
+.gemini-photo-location-results b{
+  font-size:10px;
+}
+.gemini-photo-location-results span{
+  color:#758171;
+  font-size:9px;
+}
+.gemini-photo-weather-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px;
+}
+.gemini-photo-weather-grid article{
+  display:grid;
+  align-content:start;
+  gap:6px;
+  padding:8px 10px;
+  border:1px solid #e2e8dd;
+  border-radius:8px;
+  background:#fff;
+}
+.gemini-photo-weather-grid article span{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  color:#657261;
+  font-size:9px;
+}
+.gemini-photo-weather-grid article span svg{
+  color:#63855d;
+}
+.gemini-photo-weather-grid article b{
+  color:#35523a;
+  font-size:10px;
+  overflow-wrap:anywhere;
+}
+.gemini-photo-weather-grid article small{
+  color:#798473;
+  font-size:8px;
+  line-height:1.35;
+}
+.gemini-weather-note{
+  padding-left:9px;
+  border-left:2px solid #b8caaa;
+}
+.gemini-photo-season{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(125px,.8fr);
+  align-items:center;
+  gap:8px 10px;
+}
+.gemini-photo-season>label{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:5px;
+  color:#486646;
+  font-size:10px;
+  font-weight:700;
+}
+.gemini-photo-season>label small{
+  width:100%;
+  padding-left:20px;
+  color:#798473;
+  font-size:8px;
+  font-weight:400;
+}
+.gemini-photo-season>p{
+  grid-column:1/-1;
+  margin:0;
+  color:#748070;
+  font-size:9px;
+  line-height:1.4;
+}
+.gemini-panel-heading{
+  display:flex;
+  align-items:end;
+  justify-content:space-between;
+  gap:14px;
+}
+.gemini-photo-actions,
+.gemini-panel-actions{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+}
+.gemini-error{
+  display:flex;
+  align-items:flex-start;
+  gap:7px;
+  margin:0;
+  padding:10px 12px;
+  border-radius:9px;
+  background:#f7ebe6;
+  color:#8a493d;
+  font-size:11px;
+  line-height:1.45;
+}
+.gemini-extracted-grid{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px;
+}
+.gemini-extracted-grid label{
+  display:grid;
+  gap:5px;
+  padding:10px;
+  border-radius:10px;
+  background:#f0f3eb;
+}
+.gemini-extracted-grid label.is-unavailable{
+  background:#f7ebe6;
+}
+.gemini-extracted-grid label>span{
+  color:#405541;
+  font-size:10px;
+  font-weight:700;
+}
+.gemini-extracted-grid input{
+  width:100%;
+  height:36px;
+  padding:0 9px;
+  border:1px solid #d5dfce;
+  border-radius:8px;
+  background:#fff;
+  color:#294431;
+  font-size:12px;
+}
+.gemini-extracted-grid small{
+  color:#748070;
+  font-size:8px;
+  line-height:1.35;
+}
+.gemini-missing-note{
+  grid-column:1/-1;
+  display:flex;
+  align-items:center;
+  gap:7px;
+  margin:0;
+  color:#855044;
+  font-size:10px;
+}
+.gemini-photo-preview{
+  position:relative;
+  max-width:520px;
+  overflow:hidden;
+  border-radius:12px;
+  background:#edf1e8;
+}
+.gemini-photo-preview img{
+  display:block;
+  width:100%;
+  max-height:320px;
+  object-fit:contain;
+}
+.gemini-photo-preview button{
+  position:absolute;
+  top:9px;
+  right:9px;
+  width:34px;
+  height:34px;
+  display:grid;
+  place-items:center;
+  border:0;
+  border-radius:50%;
+  background:rgba(35,55,38,.86);
+  color:#fff;
+  cursor:pointer;
+}
+.gemini-extract-button{
+  width:fit-content;
+}
+.gemini-spinner{
+  animation:gemini-spin .8s linear infinite;
+}
+@keyframes gemini-spin{
+  to{transform:rotate(360deg)}
+}
+.gemini-warning-list{
+  display:grid;
+  gap:6px;
+}
+.gemini-warning-list span{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  color:#7f6347;
+  font-size:10px;
+}
+.gemini-unit-note{
+  margin:0;
+  color:#647263;
+  font-size:9px;
+}
+@media(max-width:800px){
+  .gemini-method-grid{
+    grid-template-columns:1fr;
+  }
+  .gemini-extracted-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  .gemini-photo-context{
+    grid-template-columns:1fr;
+  }
+}
+@media(max-width:600px){
+  .gemini-panel-heading{
+    align-items:flex-start;
+    flex-direction:column;
+  }
+  .gemini-extracted-grid{
+    grid-template-columns:1fr;
+  }
+  .gemini-method-grid>button{
+    min-height:78px;
+  }
+  .gemini-photo-panel{
+    padding:13px;
+  }
+  .gemini-photo-location,
+  .gemini-photo-weather{
+    padding:11px;
+  }
+  .gemini-photo-location-grid{
+    grid-template-columns:1fr;
+  }
+  .gemini-photo-location-grid label:last-child{
+    grid-column:auto;
+  }
+  .gemini-photo-season{
+    grid-template-columns:1fr;
+  }
+  .gemini-photo-weather-grid{
+    grid-template-columns:1fr;
+  }
+  .gemini-photo-season>p{
+    grid-column:auto;
+  }
+}

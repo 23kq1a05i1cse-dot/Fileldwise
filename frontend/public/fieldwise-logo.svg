@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="100" viewBox="0 0 420 100" fill="none" role="img" aria-labelledby="fieldwise-title fieldwise-description">
+  <title id="fieldwise-title">Fieldwise</title>
+  <desc id="fieldwise-description">Smart Farming. Better Tomorrow.</desc>
+  <g transform="translate(2 2)">
+    <circle cx="70" cy="24" r="13" fill="#E8B94F"/>
+    <path d="M70 4v7m0 27v7M50 24h7m27 0h7M56 10l5 5m19 19 5 5m0-29-5 5M61 33l-5 5" stroke="#D39D31" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M48 75V43" stroke="#204332" stroke-width="4" stroke-linecap="round"/>
+    <path d="M47 58C32 58 23 49 21 34c16 0 26 7 29 20" fill="#5D9A54"/>
+    <path d="M49 51c2-15 12-24 29-25-2 16-11 25-27 28" fill="#83B66A"/>
+    <path d="M25 38c8 5 15 11 22 20m28-29c-8 6-16 13-25 23" stroke="#F7F2DF" stroke-width="2" stroke-linecap="round"/>
+    <path d="M54 49h17v-8h10m-9 8v10h12" stroke="#315A3E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".82"/>
+    <circle cx="82" cy="41" r="2.5" fill="#E8B94F"/>
+    <circle cx="86" cy="59" r="2.5" fill="#E8B94F"/>
+    <path d="M7 79c15-9 31-12 48-8 14 3 26 9 39 10" stroke="#315A3E" stroke-width="3" stroke-linecap="round"/>
+    <path d="M10 87c18-8 34-9 49-5 12 3 22 7 32 8" stroke="#75A267" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="M24 90c11-4 22-4 33-1 8 2 15 4 22 5" stroke="#B5C98B" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+  <text x="112" y="58" fill="#204332" font-family="DM Sans, Segoe UI, sans-serif" font-size="44" font-weight="700" letter-spacing="-2">Fieldwise</text>
+  <text x="114" y="82" fill="#536B54" font-family="DM Sans, Segoe UI, sans-serif" font-size="16" font-weight="500" letter-spacing=".15">Smart Farming. Better Tomorrow.</text>
+</svg>

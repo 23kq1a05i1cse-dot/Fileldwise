@@ -1,0 +1,387 @@
+from datetime import date, datetime
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class AuthCredentials(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+
+class RegisterRequest(AuthCredentials):
+    password: str = Field(min_length=10, max_length=128)
+
+
+class LoginRequest(AuthCredentials):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserResponse(BaseModel):
+    id: int
+    email: str
+
+
+class AuthResponse(BaseModel):
+    user: UserResponse
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Enter a question for the Fieldwise assistant.")
+        return normalized
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    conversation_id: str
+
+
+class GeminiExtractedValues(BaseModel):
+    N: float | None = Field(default=None, ge=0, le=140, allow_inf_nan=False)
+    P: float | None = Field(default=None, ge=5, le=145, allow_inf_nan=False)
+    K: float | None = Field(default=None, ge=5, le=205, allow_inf_nan=False)
+    temperature: float | None = Field(
+        default=None, ge=8.825674745, le=43.67549305, allow_inf_nan=False
+    )
+    humidity: float | None = Field(
+        default=None, ge=14.25803981, le=99.98187601, allow_inf_nan=False
+    )
+    ph: float | None = Field(
+        default=None, ge=3.504752314, le=9.93509073, allow_inf_nan=False
+    )
+    rainfall: float | None = Field(
+        default=None, ge=20.21126747, le=298.5601175, allow_inf_nan=False
+    )
+
+
+class GeminiVoiceRequest(BaseModel):
+    audio_base64: str = Field(min_length=1, max_length=20_000_000)
+    mime_type: str = Field(pattern=r"^audio/(webm|mp4|mpeg|wav|ogg)$")
+    language: str | None = Field(default=None, max_length=16)
+    previous_values: GeminiExtractedValues | None = None
+
+
+class GeminiVoiceResponse(BaseModel):
+    language: str
+    transcript: str
+    message: str
+    values: GeminiExtractedValues
+    confidence: dict[str, float | None] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    missing_parameters: list[str] = Field(default_factory=list)
+
+
+class GeminiReportResponse(BaseModel):
+    language: str
+    values: GeminiExtractedValues
+    farmer_name: str | None = Field(default=None, max_length=150)
+    sample_date: str | None = Field(default=None, max_length=80)
+    village: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, max_length=120)
+    state: str | None = Field(default=None, max_length=100)
+    district: str | None = Field(default=None, max_length=100)
+    location: str | None = Field(default=None, max_length=255)
+    season: Literal["Kharif", "Rabi", "Zaid"] | None = None
+    units: dict[str, str] = Field(default_factory=dict)
+    confidence: dict[str, float | None] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    missing_parameters: list[str] = Field(default_factory=list)
+
+
+class GeminiAgentTurn(BaseModel):
+    role: str = Field(pattern=r"^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=1000)
+
+
+class GeminiAgentRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[GeminiAgentTurn] = Field(default_factory=list, max_length=8)
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    current_page: str = Field(default="landing", max_length=40)
+    authenticated: bool = False
+
+
+class GeminiAgentResponse(BaseModel):
+    answer: str
+    conversation_id: str
+    language: str
+    action: str
+    page: str | None = None
+    values: GeminiExtractedValues | None = None
+    missing_parameters: list[str] = Field(default_factory=list)
+    requires_confirmation: bool = False
+
+
+class GeminiVoiceAgentRequest(GeminiVoiceRequest):
+    history: list[GeminiAgentTurn] = Field(default_factory=list, max_length=4)
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    current_page: str = Field(default="landing", max_length=40)
+    authenticated: bool = False
+
+
+class GeminiVoiceAgentResponse(GeminiAgentResponse):
+    transcript: str
+
+
+class PredictionRequest(BaseModel):
+    N: float = Field(ge=0, le=140, allow_inf_nan=False)
+    P: float = Field(ge=5, le=145, allow_inf_nan=False)
+    K: float = Field(ge=5, le=205, allow_inf_nan=False)
+    temperature: float = Field(ge=8.825674745, le=43.67549305, allow_inf_nan=False)
+    humidity: float = Field(ge=14.25803981, le=99.98187601, allow_inf_nan=False)
+    ph: float = Field(ge=3.504752314, le=9.93509073, allow_inf_nan=False)
+    rainfall: float = Field(ge=20.21126747, le=298.5601175, allow_inf_nan=False)
+    season: str | None = Field(default=None, max_length=32)
+    location_name: str | None = Field(default=None, max_length=255)
+    state: str | None = Field(default=None, max_length=100)
+    district: str | None = Field(default=None, max_length=100)
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+    weather_temperature_2m: float | None = Field(default=None, allow_inf_nan=False)
+    weather_relative_humidity: float | None = Field(
+        default=None, ge=0, le=100, allow_inf_nan=False
+    )
+    weather_daily_precipitation_mm: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    weather_daily_precipitation_date: date | None = None
+    weather_current_time: str | None = Field(default=None, max_length=64)
+    weather_source: str | None = Field(default=None, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_coordinates(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be provided together.")
+        return self
+
+
+class LandAreaUpdate(BaseModel):
+    land_area: float = Field(gt=0, le=100000, allow_inf_nan=False)
+    land_area_unit: Literal["acre", "hectare"]
+
+
+class PredictionResponse(BaseModel):
+    id: int
+    recommended_crop: str
+    confidence: float
+    rainfall: float
+    season: str | None
+    seasonal_suitability: str
+    predicted_at: datetime
+    location_name: str | None = None
+    state: str | None = None
+    district: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    weather_temperature_2m: float | None = None
+    weather_relative_humidity: float | None = None
+    weather_daily_precipitation_mm: float | None = None
+    weather_daily_precipitation_date: date | None = None
+    weather_current_time: str | None = None
+    weather_source: str | None = None
+
+
+class HistoryItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    nitrogen: float
+    phosphorus: float
+    potassium: float
+    temperature: float
+    humidity: float
+    ph: float
+    rainfall: float
+    recommended_crop: str
+    confidence: float
+    season: str | None
+    predicted_at: datetime
+    location_name: str | None = None
+    state: str | None = None
+    district: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    weather_temperature_2m: float | None = None
+    weather_relative_humidity: float | None = None
+    weather_daily_precipitation_mm: float | None = None
+    weather_daily_precipitation_date: date | None = None
+    weather_current_time: str | None = None
+    weather_source: str | None = None
+    land_area: float | None = None
+    land_area_unit: Literal["acre", "hectare"] | None = None
+
+
+class SoilNutrientStatus(BaseModel):
+    key: Literal["N", "P", "K"]
+    label: str
+    value: float
+    scale_min: float
+    scale_max: float
+    scale_percent: float
+    status: str
+    status_label: str
+    unit: str
+
+
+class SoilPHStatus(BaseModel):
+    value: float
+    status: Literal["acidic", "neutral", "alkaline"]
+    status_label: str
+    note: str
+
+
+class FertilizerProductReference(BaseModel):
+    brand: str
+    product_name: str
+    nutrient_composition: str
+    why_not_prescribed: str
+    package_size: str | None
+    approximate_price_inr: float | None
+    application_note: str
+    source_url: str
+
+
+class SoilHealthResponse(BaseModel):
+    recommended_crop: str
+    state: str | None = None
+    district: str | None = None
+    season: str | None = None
+    overall_status: Literal["incomplete"]
+    overall_label: str
+    overall_note: str
+    nutrients: list[SoilNutrientStatus]
+    ph: SoilPHStatus
+    limitations: list[str]
+    fertilizer_guideline_status: Literal["unavailable"]
+    fertilizer_guideline_note: str
+    product_references: list[FertilizerProductReference]
+
+
+class LocationOption(BaseModel):
+    id: int
+    name: str
+    admin1: str | None = None
+    admin2: str | None = None
+    country_code: str
+    latitude: float
+    longitude: float
+
+
+class LocationDetails(BaseModel):
+    name: str
+    district: str
+    state: str
+    country_code: str
+    latitude: float
+    longitude: float
+    display_name: str
+
+
+class WeatherResponse(BaseModel):
+    latitude: float
+    longitude: float
+    timezone: str
+    current_time: str
+    temperature_2m: float | None
+    relative_humidity_2m: float | None
+    weather_code: int | None
+    wind_speed_10m: float | None = None
+    current_rain_mm: float | None = None
+    current_precipitation_mm: float | None = None
+    daily_precipitation_sum_mm: float | None
+    daily_precipitation_date: date
+    recent_precipitation_30d_mm: float | None = None
+    source: str
+    precipitation_note: str
+    recent_precipitation_note: str
+
+
+class SeasonResponse(BaseModel):
+    state: str
+    region: str | None
+    as_of: date
+    detected_season: str | None
+    note: str
+
+
+class HistoryResponse(BaseModel):
+    items: list[HistoryItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class CropCount(BaseModel):
+    crop: str
+    count: int
+
+
+class SeasonCount(BaseModel):
+    season: str
+    count: int
+
+
+class DashboardResponse(BaseModel):
+    total_predictions: int
+    top_crop: str | None
+    average_confidence: float | None
+    crop_distribution: list[CropCount]
+    season_distribution: list[SeasonCount]
+    recent: list[HistoryItem]
+
+
+class TimeAnalyticsBucket(BaseModel):
+    period: str
+    predictions: int
+    crop_counts: list[CropCount]
+
+
+class TimeAnalyticsComparison(BaseModel):
+    current_start: date
+    current_end: date
+    current_predictions: int
+    previous_start: date
+    previous_end: date
+    previous_predictions: int
+
+
+class TimeAnalyticsResponse(BaseModel):
+    timezone: str
+    range_start: date | None
+    range_end: date | None
+    total_predictions: int
+    daily: list[TimeAnalyticsBucket]
+    monthly: list[TimeAnalyticsBucket]
+    yearly: list[TimeAnalyticsBucket]
+    comparison: TimeAnalyticsComparison | None = None

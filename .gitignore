@@ -1,0 +1,42 @@
+# Local Python environments and generated cache files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+
+# Local environment variables and credentials
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+
+# Generated model can be recreated from the tracked dataset and training script
+crop_recommendation_model.pkl
+
+# Frontend dependencies and generated build output
+node_modules/
+dist/
+build/
+.vite/
+
+# Temporary and local operating-system files
+*.log
+*.tmp
+*.temp
+*.swp
+*.bak
+.DS_Store
+Thumbs.db

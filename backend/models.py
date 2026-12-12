@@ -1,0 +1,61 @@
+from datetime import date, datetime
+
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .database import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )
+
+
+class PredictionHistory(Base):
+    __tablename__ = "prediction_history"
+    __table_args__ = (
+        Index("ix_prediction_history_predicted_at", "predicted_at"),
+        Index("ix_prediction_history_recommended_crop", "recommended_crop"),
+        Index("ix_prediction_history_user_id", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    nitrogen: Mapped[float] = mapped_column(Float, nullable=False)
+    phosphorus: Mapped[float] = mapped_column(Float, nullable=False)
+    potassium: Mapped[float] = mapped_column(Float, nullable=False)
+    temperature: Mapped[float] = mapped_column(Float, nullable=False)
+    humidity: Mapped[float] = mapped_column(Float, nullable=False)
+    ph: Mapped[float] = mapped_column(Float, nullable=False)
+    rainfall: Mapped[float] = mapped_column(Float, nullable=False)
+    recommended_crop: Mapped[str] = mapped_column(String(64), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    season: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    location_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    state: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    district: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weather_temperature_2m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weather_relative_humidity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weather_daily_precipitation_mm: Mapped[float | None] = mapped_column(
+        Float, nullable=True
+    )
+    weather_daily_precipitation_date: Mapped[date | None] = mapped_column(
+        Date, nullable=True
+    )
+    weather_current_time: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    weather_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    land_area: Mapped[float | None] = mapped_column(Float, nullable=True)
+    land_area_unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    predicted_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )

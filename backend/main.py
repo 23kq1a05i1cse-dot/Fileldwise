@@ -1,0 +1,503 @@
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from .analytics import aggregate_time_analytics
+from .auth import (
+    SESSION_COOKIE,
+    SESSION_MAX_AGE,
+    create_session_token,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
+from .chat import chat_endpoint
+from .gemini import (
+    extract_report,
+    extract_voice,
+    gemini_rate_limiter,
+    interpret_agent,
+    interpret_voice_agent,
+)
+from .database import Base, engine, get_db, migrate_prediction_history
+from .models import PredictionHistory, User
+from .schemas import (
+    AuthResponse,
+    ChatRequest,
+    ChatResponse,
+    GeminiReportResponse,
+    GeminiAgentRequest,
+    GeminiAgentResponse,
+    GeminiVoiceRequest,
+    GeminiVoiceResponse,
+    GeminiVoiceAgentRequest,
+    GeminiVoiceAgentResponse,
+    DashboardResponse,
+    HistoryItem,
+    HistoryResponse,
+    LandAreaUpdate,
+    LoginRequest,
+    LocationDetails,
+    LocationOption,
+    PredictionRequest,
+    PredictionResponse,
+    RegisterRequest,
+    SeasonResponse,
+    SoilHealthResponse,
+    TimeAnalyticsResponse,
+    UserResponse,
+    WeatherResponse,
+)
+from .seasons import detect_season
+from .services import get_model, predict_crop
+from .soil_health import analyze_soil_health
+from .weather import get_weather, reverse_geocode, search_locations
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    get_model()
+    Base.metadata.create_all(bind=engine)
+    migrate_prediction_history()
+    yield
+
+
+app = FastAPI(
+    title="Agricultural Crop Recommendation API",
+    description=(
+        "Recommends crops using the trained classifier. "
+        "Season and yield suitability are not predicted by this model."
+    ),
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "FIELDWISE_CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:5174,http://127.0.0.1:5174",
+    ).split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+def _set_session_cookie(response: Response, user_id: int) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=create_session_token(user_id),
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        samesite="lax",
+        path="/",
+    )
+
+
+_dummy_password_hash = hash_password("invalid-login-timing-sentinel")
+
+
+@app.post("/api/auth/register", response_model=AuthResponse, status_code=201)
+def register(request: RegisterRequest, response: Response, db: Session = Depends(get_db)):
+    user = User(email=request.email, password_hash=hash_password(request.password))
+    db.add(user)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        ) from exc
+    _set_session_cookie(response, user.id)
+    return AuthResponse(user=UserResponse(id=user.id, email=user.email))
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(request: LoginRequest, response: Response, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == request.email))
+    password_matches = verify_password(
+        request.password, user.password_hash if user else _dummy_password_hash
+    )
+    if user is None or not password_matches:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    _set_session_cookie(response, user.id)
+    return AuthResponse(user=UserResponse(id=user.id, email=user.email))
+
+
+@app.get("/api/auth/me", response_model=UserResponse)
+def current_session(user: User = Depends(get_current_user)):
+    return UserResponse(id=user.id, email=user.email)
+
+
+@app.post("/api/auth/logout", status_code=204)
+def logout(response: Response):
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        httponly=True,
+        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        samesite="lax",
+        path="/",
+    )
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat(payload: ChatRequest, request: Request):
+    return chat_endpoint(payload, request)
+
+
+@app.post("/api/gemini/voice", response_model=GeminiVoiceResponse)
+def gemini_voice(
+    payload: GeminiVoiceRequest,
+    request: Request,
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not gemini_rate_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Please wait before trying voice extraction again.")
+    return extract_voice(payload)
+
+
+@app.post("/api/gemini/agent", response_model=GeminiAgentResponse)
+def gemini_agent(payload: GeminiAgentRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    if not gemini_rate_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Please wait before trying the voice agent again.")
+    return interpret_agent(payload)
+
+
+@app.post("/api/gemini/voice-agent", response_model=GeminiVoiceAgentResponse)
+def gemini_voice_agent(payload: GeminiVoiceAgentRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    if not gemini_rate_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Please wait before trying the voice agent again.")
+    return interpret_voice_agent(payload)
+
+
+@app.post("/api/gemini/report", response_model=GeminiReportResponse)
+async def gemini_report(
+    request: Request,
+    file: UploadFile = File(...),
+    _: User = Depends(get_current_user),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not gemini_rate_limiter.allow(client_ip):
+        raise HTTPException(status_code=429, detail="Please wait before trying report extraction again.")
+    mime_type = (file.content_type or "").lower()
+    image_bytes = await file.read()
+    return extract_report(image_bytes, mime_type)
+
+
+@app.get("/api/locations/search", response_model=list[LocationOption])
+def find_locations(q: str = Query(min_length=2, max_length=120)):
+    return search_locations(q)
+
+
+@app.get("/api/locations/reverse", response_model=LocationDetails)
+def resolve_location(
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+):
+    return reverse_geocode(latitude, longitude)
+
+
+@app.get("/api/weather", response_model=WeatherResponse)
+def current_weather(
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+):
+    return get_weather(latitude, longitude)
+
+
+@app.get("/api/seasons/detect", response_model=SeasonResponse)
+def current_season(
+    state: str = Query(min_length=2, max_length=100),
+    as_of: date | None = None,
+):
+    return detect_season(state, as_of or date.today())
+
+
+@app.post("/api/predictions", response_model=PredictionResponse)
+def create_prediction(
+    request: PredictionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    values = request.model_dump()
+    crop, confidence = predict_crop(values)
+    record = PredictionHistory(
+        user_id=current_user.id,
+        nitrogen=values["N"],
+        phosphorus=values["P"],
+        potassium=values["K"],
+        temperature=values["temperature"],
+        humidity=values["humidity"],
+        ph=values["ph"],
+        rainfall=values["rainfall"],
+        recommended_crop=crop,
+        confidence=confidence,
+        season=values["season"],
+        location_name=values["location_name"],
+        state=values["state"],
+        district=values["district"],
+        latitude=values["latitude"],
+        longitude=values["longitude"],
+        weather_temperature_2m=values["weather_temperature_2m"],
+        weather_relative_humidity=values["weather_relative_humidity"],
+        weather_daily_precipitation_mm=values["weather_daily_precipitation_mm"],
+        weather_daily_precipitation_date=values["weather_daily_precipitation_date"],
+        weather_current_time=values["weather_current_time"],
+        weather_source=values["weather_source"],
+    )
+    db.add(record)
+    try:
+        db.commit()
+        db.refresh(record)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not save prediction history."
+        ) from exc
+
+    return PredictionResponse(
+        id=record.id,
+        recommended_crop=record.recommended_crop,
+        confidence=record.confidence,
+        rainfall=record.rainfall,
+        season=record.season,
+        seasonal_suitability=(
+            "Not evaluated: the training data contains no seasonal suitability labels."
+        ),
+        predicted_at=record.predicted_at,
+        location_name=record.location_name,
+        state=record.state,
+        district=record.district,
+        latitude=record.latitude,
+        longitude=record.longitude,
+        weather_temperature_2m=record.weather_temperature_2m,
+        weather_relative_humidity=record.weather_relative_humidity,
+        weather_daily_precipitation_mm=record.weather_daily_precipitation_mm,
+        weather_daily_precipitation_date=record.weather_daily_precipitation_date,
+        weather_current_time=record.weather_current_time,
+        weather_source=record.weather_source,
+    )
+
+
+@app.get("/api/history", response_model=HistoryResponse)
+def get_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    user_records = select(PredictionHistory).where(
+        PredictionHistory.user_id == current_user.id
+    )
+    total = db.scalar(
+        select(func.count()).select_from(user_records.subquery())
+    ) or 0
+    records = db.scalars(
+        user_records
+        .order_by(PredictionHistory.predicted_at.desc(), PredictionHistory.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return HistoryResponse(items=records, total=total, limit=limit, offset=offset)
+
+
+@app.get("/api/history/{record_id}", response_model=HistoryItem)
+def get_history_record(
+    record_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return _get_owned_prediction(record_id, db, current_user)
+
+
+def _get_owned_prediction(record_id: int, db: Session, current_user: User):
+    record = db.scalar(
+        select(PredictionHistory).where(
+            PredictionHistory.id == record_id,
+            PredictionHistory.user_id == current_user.id,
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Prediction record not found.")
+    return record
+
+
+@app.get(
+    "/api/history/{record_id}/soil-health",
+    response_model=SoilHealthResponse,
+)
+def get_prediction_soil_health(
+    record_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    record = _get_owned_prediction(record_id, db, current_user)
+    return analyze_soil_health(record)
+
+
+@app.post("/api/history/{record_id}/land-area", response_model=HistoryItem)
+def update_prediction_land_area(
+    record_id: int,
+    payload: LandAreaUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    record = _get_owned_prediction(record_id, db, current_user)
+    record.land_area = payload.land_area
+    record.land_area_unit = payload.land_area_unit
+    try:
+        db.commit()
+        db.refresh(record)
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not save the land area."
+        ) from exc
+    return record
+
+
+@app.get("/api/dashboard", response_model=DashboardResponse)
+def get_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    owner_filter = PredictionHistory.user_id == current_user.id
+    total = db.scalar(
+        select(func.count())
+        .select_from(PredictionHistory)
+        .where(owner_filter)
+    ) or 0
+    crop_distribution = db.execute(
+        select(
+            PredictionHistory.recommended_crop,
+            func.count().label("crop_count"),
+        )
+        .where(owner_filter)
+        .group_by(PredictionHistory.recommended_crop)
+        .order_by(func.count().desc(), PredictionHistory.recommended_crop.asc())
+    ).all()
+    season_distribution = db.execute(
+        select(
+            PredictionHistory.season,
+            func.count().label("season_count"),
+        )
+        .where(
+            PredictionHistory.season.is_not(None),
+            PredictionHistory.season != "",
+            owner_filter,
+        )
+        .group_by(PredictionHistory.season)
+        .order_by(func.count().desc(), PredictionHistory.season.asc())
+    ).all()
+    average_confidence = db.scalar(
+        select(func.avg(PredictionHistory.confidence)).where(owner_filter)
+    )
+    recent = db.scalars(
+        select(PredictionHistory)
+        .where(owner_filter)
+        .order_by(PredictionHistory.predicted_at.desc(), PredictionHistory.id.desc())
+        .limit(5)
+    ).all()
+    return DashboardResponse(
+        total_predictions=total,
+        top_crop=crop_distribution[0][0] if crop_distribution else None,
+        average_confidence=float(average_confidence)
+        if average_confidence is not None
+        else None,
+        crop_distribution=[
+            {"crop": row[0], "count": row[1]} for row in crop_distribution
+        ],
+        season_distribution=[
+            {"season": row[0], "count": row[1]} for row in season_distribution
+        ],
+        recent=recent,
+    )
+
+
+@app.get("/api/analytics/time", response_model=TimeAnalyticsResponse)
+def get_time_analytics(
+    timezone_name: str = Query(
+        default="UTC", alias="timezone", min_length=1, max_length=64
+    ),
+    start_date: date | None = None,
+    end_date: date | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if (start_date is None) != (end_date is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide both start_date and end_date, or neither.",
+        )
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise HTTPException(
+            status_code=422,
+            detail="start_date must be on or before end_date.",
+        )
+    try:
+        local_timezone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Unknown time zone.") from exc
+
+    rows = db.execute(
+        select(
+            func.unix_timestamp(PredictionHistory.predicted_at),
+            PredictionHistory.recommended_crop,
+        )
+        .where(PredictionHistory.user_id == current_user.id)
+        .order_by(PredictionHistory.predicted_at.asc(), PredictionHistory.id.asc())
+        .execution_options(stream_results=True)
+    ).yield_per(1000)
+
+    def local_records():
+        for timestamp, crop in rows:
+            if timestamp is None:
+                raise HTTPException(
+                    status_code=500,
+                    detail="A saved prediction has an invalid timestamp.",
+                )
+            try:
+                predicted_at = datetime.fromtimestamp(
+                    float(timestamp), tz=local_timezone
+                )
+            except (OverflowError, OSError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail="A saved prediction timestamp is outside the supported range.",
+                ) from exc
+            yield predicted_at, crop
+
+    try:
+        analytics = aggregate_time_analytics(
+            local_records(),
+            local_timezone,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return TimeAnalyticsResponse(timezone=timezone_name, **analytics)

@@ -1,0 +1,142 @@
+import unittest
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+from starlette.testclient import TestClient
+
+from backend.auth import hash_password, user_id_from_session, verify_password
+from backend.database import Base, get_db
+from backend.main import app
+from backend.models import PredictionHistory, User
+
+
+class AuthPrimitiveTests(unittest.TestCase):
+    def test_password_hash_verifies_only_the_original_password(self):
+        stored_hash = hash_password("a-longer-farmer-passphrase")
+
+        self.assertTrue(verify_password("a-longer-farmer-passphrase", stored_hash))
+        self.assertFalse(verify_password("different-passphrase", stored_hash))
+        self.assertFalse(verify_password("anything", "invalid-hash"))
+
+    def test_session_tokens_reject_tampering_and_expiration(self):
+        from backend.auth import create_session_token
+
+        token = create_session_token(12, expires_at=200)
+
+        self.assertEqual(user_id_from_session(token, now=199), 12)
+        self.assertIsNone(user_id_from_session(token, now=200))
+        self.assertIsNone(user_id_from_session(f"{token}x", now=199))
+
+
+class AuthRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.engine)
+        self.session_factory = sessionmaker(bind=self.engine)
+
+        def override_get_db():
+            db = self.session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_auth_endpoints_allow_credentialed_frontend_requests(self):
+        response = self.client.get(
+            "/api/auth/me",
+            headers={"Origin": "http://localhost:5174"},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.headers["access-control-allow-origin"],
+            "http://localhost:5174",
+        )
+        self.assertEqual(response.headers["access-control-allow-credentials"], "true")
+
+        preflight = self.client.options(
+            "/api/auth/login",
+            headers={
+                "Origin": "http://localhost:5174",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(preflight.status_code, 200)
+        self.assertEqual(
+            preflight.headers["access-control-allow-origin"],
+            "http://localhost:5174",
+        )
+
+    def test_registration_login_and_private_history_are_user_scoped(self):
+        unauthenticated = self.client.get("/api/history")
+        self.assertEqual(unauthenticated.status_code, 401)
+
+        first = self.client.post(
+            "/api/auth/register",
+            json={"email": "  farmer@example.com ", "password": "a-longer-farmer-passphrase"},
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(first.json()["user"]["email"], "farmer@example.com")
+        self.assertIn("httponly", first.headers["set-cookie"].lower())
+        first_user_id = first.json()["user"]["id"]
+
+        with self.session_factory() as db:
+            db.add(
+                PredictionHistory(
+                    user_id=first_user_id,
+                    nitrogen=90,
+                    phosphorus=42,
+                    potassium=43,
+                    temperature=20.8,
+                    humidity=82,
+                    ph=6.5,
+                    rainfall=202.9,
+                    recommended_crop="rice",
+                    confidence=0.8,
+                )
+            )
+            db.commit()
+
+        first_history = self.client.get("/api/history")
+        self.assertEqual(first_history.status_code, 200)
+        self.assertEqual(first_history.json()["total"], 1)
+
+        self.client.post("/api/auth/logout")
+        second = self.client.post(
+            "/api/auth/register",
+            json={"email": "second@example.com", "password": "another-long-passphrase"},
+        )
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual(self.client.get("/api/history").json()["total"], 0)
+
+        self.client.post(
+            "/api/auth/logout",
+            headers={"Origin": "http://localhost:5173"},
+        )
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": "farmer@example.com", "password": "a-longer-farmer-passphrase"},
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(self.client.get("/api/history").json()["total"], 1)
+
+        with self.session_factory() as db:
+            second_user = db.query(User).filter_by(email="second@example.com").one()
+            self.assertNotEqual(second_user.id, first_user_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

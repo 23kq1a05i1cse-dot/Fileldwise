@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100" fill="none" role="img" aria-labelledby="fieldwise-mark-title">
+  <title id="fieldwise-mark-title">Fieldwise agricultural AI mark</title>
+  <circle cx="72" cy="24" r="13" fill="#E8B94F"/>
+  <path d="M72 4v7m0 27v7M52 24h7m27 0h7M58 10l5 5m19 19 5 5m0-29-5 5M63 33l-5 5" stroke="#D39D31" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M50 77V43" stroke="#204332" stroke-width="4" stroke-linecap="round"/>
+  <path d="M49 58C34 58 25 49 23 34c16 0 26 7 29 20" fill="#5D9A54"/>
+  <path d="M51 51c2-15 12-24 29-25-2 16-11 25-27 28" fill="#83B66A"/>
+  <path d="M27 38c8 5 15 11 22 20m28-29c-8 6-16 13-25 23" stroke="#F7F2DF" stroke-width="2" stroke-linecap="round"/>
+  <path d="M56 49h17v-8h10m-9 8v10h12" stroke="#315A3E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".82"/>
+  <circle cx="84" cy="41" r="2.5" fill="#E8B94F"/>
+  <circle cx="88" cy="59" r="2.5" fill="#E8B94F"/>
+  <path d="M9 81c15-9 31-12 48-8 14 3 26 9 39 10" stroke="#315A3E" stroke-width="3" stroke-linecap="round"/>
+  <path d="M12 89c18-8 34-9 49-5 12 3 22 7 32 8" stroke="#75A267" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M26 92c11-4 22-4 33-1 8 2 15 4 22 5" stroke="#B5C98B" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

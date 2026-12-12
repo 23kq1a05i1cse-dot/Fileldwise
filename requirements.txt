@@ -1,0 +1,12 @@
+pandas
+numpy
+scikit-learn
+matplotlib
+seaborn
+joblib
+fastapi
+python-multipart
+uvicorn[standard]
+sqlalchemy
+pymysql
+python-dotenv

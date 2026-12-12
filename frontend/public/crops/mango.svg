@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="320" viewBox="0 0 300 320" fill="none">
+  <ellipse cx="151" cy="280" rx="92" ry="15" fill="#D9E3CD"/>
+  <path d="M151 273c0-66 3-115 8-159m-4 60c-35-39-69-54-102-46 22 38 55 58 100 59m5-31c32-36 64-48 99-38-20 35-52 53-96 52" stroke="#58764A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M146 104c-31-30-63-36-96-19 26 28 56 39 96 33m14-20c24-35 55-47 91-37-15 35-43 54-85 58m-42 20c-32-14-62-8-88 18 32 19 63 18 95-5m60-25c30-23 60-23 91-2-26 27-56 36-92 24" fill="#83A66D"/>
+  <path d="M123 131c12-29 36-42 68-38 15 28 15 61 2 91-10 23-25 43-43 59-22-21-38-45-45-70-7-21-1-35 18-42Z" fill="#E8B94F" stroke="#B98D39" stroke-width="3"/>
+  <path d="M193 149c13-23 34-32 62-27 12 23 10 50-2 74-9 19-22 35-37 47-18-17-31-37-36-58-5-17 0-28 13-36Z" fill="#E6A94A" stroke="#B98D39" stroke-width="3"/>
+  <path d="M124 144c13-10 27-14 41-13" stroke="#F5D681" stroke-width="5" stroke-linecap="round"/>
+  <path d="M201 161c10-8 21-11 32-10" stroke="#F5D681" stroke-width="4" stroke-linecap="round"/>
+  <path d="M54 251c31 14 57 16 84 8m44 11c26-18 50-25 77-22" stroke="#A8BB91" stroke-width="4" stroke-linecap="round"/>
+</svg>
