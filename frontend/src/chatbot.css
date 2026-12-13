@@ -32,6 +32,16 @@
   background:#fffefa;
   box-shadow:0 22px 55px rgba(22,45,27,.24);
 }
+.fieldwise-chat-panel.glow-frame{
+  position:fixed;
+  left:auto;
+  right:24px;
+  bottom:24px;
+  display:flex;
+  flex-direction:column;
+  max-height:calc(100vh - 48px);
+  max-height:calc(100dvh - 48px);
+}
 .fieldwise-chat-panel.is-minimized{
   width:min(340px,calc(100vw - 32px));
 }
@@ -94,6 +104,8 @@
 }
 .fieldwise-chat-messages{
   height:330px;
+  min-height:0;
+  flex:1 1 330px;
   overflow-y:auto;
   display:grid;
   align-content:start;
@@ -386,8 +398,14 @@
     justify-content:center;
   }
   .fieldwise-chat-panel{
-    width:min(390px,calc(100% - 28px));
+    width:min(390px,calc(100vw - 28px));
     max-height:calc(100vh - 28px);
+    max-height:calc(100dvh - 28px);
+  }
+  .fieldwise-chat-panel.glow-frame{
+    left:auto;
+    right:14px;
+    bottom:14px;
   }
   .fieldwise-chat-messages{
     height:min(330px,calc(100vh - 270px));
