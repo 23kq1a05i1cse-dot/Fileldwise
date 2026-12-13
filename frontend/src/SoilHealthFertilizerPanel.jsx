@@ -91,7 +91,7 @@ export default function SoilHealthFertilizerPanel({
         </div>
 
         <div className="soil-nutrient-grid">
-          {analysis.nutrients.map((nutrient) => <article className="soil-nutrient-card" key={nutrient.key}>
+          {analysis.nutrients.map((nutrient) => <article className="soil-nutrient-card glow-frame" key={nutrient.key}>
             <div className="soil-nutrient-heading">
               <span><Icon icon={nutrient.key === "N" ? Leaf : Sprout} size={17} />{nutrient.label} ({nutrient.key})</span>
               <b>{nutrient.value}</b>
@@ -101,7 +101,7 @@ export default function SoilHealthFertilizerPanel({
             </div>
             <div className="soil-nutrient-foot"><span>{nutrient.status_label}</span><small>{nutrient.scale_min}–{nutrient.scale_max} model range · unit not recorded</small></div>
           </article>)}
-          <article className={`soil-nutrient-card soil-ph-card soil-ph-${analysis.ph.status}`}>
+          <article className={`soil-nutrient-card glow-frame soil-ph-card soil-ph-${analysis.ph.status}`}>
             <div className="soil-nutrient-heading">
               <span><Icon icon={FlaskConical} size={17} />Soil pH</span>
               <b>{analysis.ph.value}</b>
@@ -116,7 +116,7 @@ export default function SoilHealthFertilizerPanel({
           <ul>{analysis.limitations.map((limitation) => <li key={limitation}>{limitation}</li>)}</ul>
         </div>
 
-        <div className="fertilizer-guideline">
+        <div className="fertilizer-guideline glow-frame">
           <div>
             <span className="panel-eyebrow">CROP + LOCATION GUIDELINE</span>
             <h3>No verified dose for {analysis.recommended_crop}{analysis.state ? ` in ${analysis.state}` : " in an unrecorded state"}</h3>
@@ -163,7 +163,7 @@ export default function SoilHealthFertilizerPanel({
           <p>These products are not recommended for this field without a supported soil diagnosis and local rate.</p>
         </div>
         <div className="fertilizer-reference-grid">
-          {analysis.product_references.map((product) => <article className="fertilizer-reference-card" key={product.product_name}>
+          {analysis.product_references.map((product) => <article className="fertilizer-reference-card glow-frame" key={product.product_name}>
             <div className="fertilizer-product-title"><span>{product.brand}</span><h4>{product.product_name}</h4></div>
             <dl>
               <div><dt>Nutrient composition</dt><dd>{product.nutrient_composition}</dd></div>

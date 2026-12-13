@@ -359,6 +359,72 @@
 .gemini-spinner{
   animation:gemini-spin .8s linear infinite;
 }
+.gemini-photo-panel{
+  transition:border-color .2s ease,box-shadow .2s ease,background-color .2s ease;
+}
+.gemini-photo-panel.is-drag-active{
+  border-color:#81a665;
+  background:#f4f8ef;
+  box-shadow:0 0 0 3px rgba(120,150,104,.16),0 0 22px rgba(120,150,104,.18);
+}
+.gemini-dropzone{
+  display:flex;
+  align-items:center;
+  gap:13px;
+  min-height:82px;
+  padding:14px 16px;
+  border:1px dashed #aec19f;
+  border-radius:13px;
+  background:linear-gradient(120deg,#f5f8ef,#fbfcf7);
+  color:#476344;
+}
+.gemini-dropzone>span{
+  width:42px;
+  height:42px;
+  flex:none;
+  display:grid;
+  place-items:center;
+  border:1px solid #dce7d3;
+  border-radius:12px;
+  background:#eaf1e2;
+  color:#66865b;
+}
+.gemini-dropzone>div{
+  display:grid;
+  gap:4px;
+  min-width:0;
+}
+.gemini-dropzone b{
+  overflow-wrap:anywhere;
+  font-size:12px;
+}
+.gemini-dropzone small{
+  color:#778473;
+  font-size:10px;
+  line-height:1.4;
+}
+.gemini-extracted-grid label{
+  border:1px solid rgba(112,146,91,.12);
+  transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease;
+}
+.gemini-extracted-grid label:focus-within{
+  border-color:#91ad7c;
+  box-shadow:0 0 0 3px rgba(120,150,104,.12);
+}
+.gemini-extracted-grid input:focus{
+  outline:none;
+  border-color:#83a36a;
+  box-shadow:0 0 0 2px rgba(120,150,104,.14);
+}
+@media(prefers-reduced-motion:reduce){
+  .gemini-photo-panel,
+  .gemini-extracted-grid label{
+    transition:none!important;
+  }
+  .gemini-spinner{
+    animation:none!important;
+  }
+}
 @keyframes gemini-spin{
   to{transform:rotate(360deg)}
 }

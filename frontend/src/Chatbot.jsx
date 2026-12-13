@@ -13,10 +13,9 @@ import {
 } from "lucide-react";
 import "./chatbot.css";
 import { API_BASE_URL } from "./api.js";
+import { getChatStorageKeys, LEGACY_CHAT_STORAGE_KEYS } from "./chatStorage.js";
 import { getDirectVoiceReply, parseVoiceCommand } from "./voiceCommands.js";
 
-const STORAGE_KEY = "fieldwise-chat-history";
-const CONVERSATION_KEY = "fieldwise-chat-conversation";
 const VOICE_LANGUAGES = [
   ["auto", "Auto detect"],
   ["en-IN", "English"],
@@ -81,9 +80,9 @@ function initialMessages() {
   ];
 }
 
-function loadMessages() {
+function loadMessages(storageKey) {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    const saved = JSON.parse(localStorage.getItem(storageKey));
     if (Array.isArray(saved) && saved.length) return saved;
   } catch {
     // Use the welcome message when browser storage is unavailable or invalid.
@@ -91,9 +90,9 @@ function loadMessages() {
   return initialMessages();
 }
 
-function loadConversationId() {
+function loadConversationId(storageKey) {
   try {
-    return localStorage.getItem(CONVERSATION_KEY);
+    return localStorage.getItem(storageKey);
   } catch {
     return null;
   }
@@ -179,13 +178,15 @@ export default function FieldwiseChatbot({
   currentPage = "landing",
   authenticated = false,
   authChecking = false,
+  currentUserId = null,
   onAgentAction,
 }) {
+  const storageKeys = getChatStorageKeys(currentUserId);
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [input, setInput] = useState("");
-  const [messages, setMessages] = useState(loadMessages);
-  const [conversationId, setConversationId] = useState(loadConversationId);
+  const [messages, setMessages] = useState(() => loadMessages(storageKeys.messages));
+  const [conversationId, setConversationId] = useState(() => loadConversationId(storageKeys.conversation));
   const [isTyping, setIsTyping] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
@@ -216,16 +217,24 @@ export default function FieldwiseChatbot({
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
+      LEGACY_CHAT_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+    } catch {
+      // Continue when browser storage is unavailable.
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKeys.messages, JSON.stringify(messages));
       if (conversationId) {
-        localStorage.setItem(CONVERSATION_KEY, conversationId);
+        localStorage.setItem(storageKeys.conversation, conversationId);
       } else {
-        localStorage.removeItem(CONVERSATION_KEY);
+        localStorage.removeItem(storageKeys.conversation);
       }
     } catch {
       // Chat remains functional when browser storage is unavailable.
     }
-  }, [messages, conversationId]);
+  }, [messages, conversationId, storageKeys.conversation, storageKeys.messages]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });

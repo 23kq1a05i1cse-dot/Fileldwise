@@ -6,6 +6,7 @@ import {
   BarChart3,
   BrainCircuit,
   Check,
+  CloudRain,
   CloudSun,
   Database,
   Droplets,
@@ -26,6 +27,16 @@ import { AnimatedNumber, ScrollReveal as Reveal } from "./Motion.jsx";
 function SiteIcon({ icon: Icon, size = 20 }) {
   return <Icon className="app-icon" size={size} strokeWidth={1.8} aria-hidden="true" focusable="false" />;
 }
+
+const cropModelInputs = [
+  { label: "Nitrogen", unit: "N", icon: Leaf },
+  { label: "Phosphorus", unit: "P", icon: Sprout },
+  { label: "Potassium", unit: "K", icon: Wheat },
+  { label: "Temperature", unit: "°C", icon: Thermometer },
+  { label: "Humidity", unit: "%", icon: Droplets },
+  { label: "Soil pH", unit: "pH", icon: FlaskConical },
+  { label: "Rainfall", unit: "mm", icon: CloudRain },
+];
 
 export function WelcomePage({ onStart }) {
   const reduceMotion = useReducedMotion();
@@ -116,6 +127,16 @@ export function PublicLandingPage({ onNavigate }) {
     ["About", "about"],
   ];
   const closeMenu = () => setMenuOpen(false);
+  const navigateToSection = (event, target) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    closeMenu();
+    window.history.pushState({ page: "landing" }, "", `/#${target}`);
+    document.getElementById(target)?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "start",
+    });
+  };
 
   return (
     <main className="public-landing-page" id="public-home">
@@ -130,7 +151,7 @@ export function PublicLandingPage({ onNavigate }) {
           </button>
           <nav className={`public-nav-links ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">
             {navItems.map(([label, target]) => (
-              <a key={target} className="glow-underline" href={`#${target}`} onClick={closeMenu}>{label}</a>
+              <a key={target} className="glow-underline" href={`/#${target}`} onClick={(event) => navigateToSection(event, target)}>{label}</a>
             ))}
             <button type="button" className="public-login-link glow-underline" onClick={() => { closeMenu(); onNavigate("login"); }}>Login</button>
             <button type="button" className="public-register-link glow-button" onClick={() => { closeMenu(); onNavigate("register"); }}>Get Started</button>
@@ -143,20 +164,35 @@ export function PublicLandingPage({ onNavigate }) {
             <h1 className="glow-text">Smarter Farming<br />Better Crop Choices<br /><em>Powered by AI</em></h1>
           </div>
           <motion.aside
-            className="public-stat-card glow-frame glow-card"
+            className="public-stat-card public-model-input-card glow-frame glow-card"
             initial={reduceMotion ? false : { opacity: 0, y: 16, rotate: 2 }}
             animate={{ opacity: 1, y: 0, rotate: 0 }}
             transition={{ delay: reduceMotion ? 0 : 0.4, duration: reduceMotion ? 0 : 0.65 }}
-            aria-label="Crop recommendations using seven measured field values"
+            aria-label="The seven inputs used by the crop recommendation model"
           >
-            <span className="public-stat-kicker"><SiteIcon icon={Sprout} size={16} /> FIELD ASSESSMENT</span>
-            <div className="public-stat-main"><b>7</b><span>measured soil<br />and climate values</span></div>
-            <div className="public-stat-bottom"><span><SiteIcon icon={Check} size={15} /> Crop recommendations for your field</span><span className="public-stat-sun"><SiteIcon icon={Wheat} size={19} /></span></div>
+            <div className="public-model-input-heading">
+              <span className="public-stat-kicker"><SiteIcon icon={Sprout} size={15} /> MODEL INPUTS</span>
+              <b>07</b>
+            </div>
+            <div className="public-model-input-grid">
+              {cropModelInputs.map(({ label, unit, icon }, index) => (
+                <motion.div
+                  className="public-model-input"
+                  key={unit}
+                  initial={reduceMotion ? false : { opacity: 0, y: 7 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.3, delay: reduceMotion ? 0 : 0.48 + index * 0.045 }}
+                >
+                  <span className="public-model-input-icon"><SiteIcon icon={icon} size={14} /></span>
+                  <span className="public-model-input-copy"><b>{label}</b><small>{unit}</small></span>
+                </motion.div>
+              ))}
+            </div>
           </motion.aside>
           <div className="public-hero-detail">
             <p>Crop guidance from your measured inputs, local weather and regional season.</p>
             <div className="public-hero-actions">
-              <a className="public-button public-button-light" href="#features">Explore Features <SiteIcon icon={ArrowDown} size={16} /></a>
+              <a className="public-button public-button-light" href="/#features" onClick={(event) => navigateToSection(event, "features")}>Explore Features <SiteIcon icon={ArrowDown} size={16} /></a>
               <button className="public-button public-button-outline" type="button" onClick={() => onNavigate("register")}>Get Started <SiteIcon icon={ArrowRight} size={16} /></button>
             </div>
           </div>
@@ -208,7 +244,7 @@ export function PublicLandingPage({ onNavigate }) {
           </div>
           <div className="public-crop-grid">
             {cropCatalog.map((crop, index) => (
-              <Reveal as="article" className="public-crop-card" delay={(index % 4) * 0.035} hoverLift key={crop.id}>
+              <Reveal as="article" className="public-crop-card glow-frame" delay={(index % 4) * 0.035} hoverLift key={crop.id}>
                 <div className="public-crop-image">
                   <img src={getCropImageSrc(crop.id)} alt={`${crop.name} crop illustration`} loading="lazy" />
                 </div>
@@ -282,17 +318,19 @@ function PublicFeature({ icon, number, title, text, delay = 0 }) {
 }
 
 function ProcessStep({ number, title, text, delay = 0 }) {
-  return <Reveal as="article" delay={delay} hoverLift className="public-process-step"><span>{number}</span><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
+  return <Reveal as="article" delay={delay} hoverLift className="public-process-step glow-frame"><span>{number}</span><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
 }
 
 function ContextCard({ icon, title, text, delay = 0 }) {
-  return <Reveal as="article" delay={delay} hoverLift className="public-context-card"><SiteIcon icon={icon} size={20} /><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
+  return <Reveal as="article" delay={delay} hoverLift className="public-context-card glow-frame"><SiteIcon icon={icon} size={20} /><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
 }
 
 export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
   const isRegister = mode === "register";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [leavingForRegister, setLeavingForRegister] = useState(false);
+  const [sweepAxis, setSweepAxis] = useState("x");
   const reduceMotion = useReducedMotion();
 
   function submit(event) {
@@ -300,8 +338,21 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
     onSubmit({ email: email.trim(), password });
   }
 
+  function openRegistration() {
+    if (isRegister) {
+      onNavigate("login");
+      return;
+    }
+    if (reduceMotion) {
+      onNavigate("register");
+      return;
+    }
+    setSweepAxis(window.matchMedia("(max-width: 760px)").matches ? "y" : "x");
+    setLeavingForRegister(true);
+  }
+
   return (
-    <main className="fieldwise-auth">
+    <main className={`fieldwise-auth${isRegister ? "" : " login-motion"}`}>
       <div className="auth-photo-panel">
         <img className="auth-photo" src="/assets/fieldwise-hero.jpg" alt="" />
         <div className="auth-photo-overlay" />
@@ -328,9 +379,22 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
           {isRegister && <small className="auth-password-note">Use at least 10 characters.</small>}
           <button className="auth-submit glow-button" type="submit" disabled={loading}>{loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"} <SiteIcon icon={LockKeyhole} size={17} /></button>
         </form>
-        <p className="auth-switch">{isRegister ? "Already have an account?" : "New to Fieldwise?"} <button type="button" onClick={() => onNavigate(isRegister ? "login" : "register")}>{isRegister ? "Sign in" : "Create an account"}</button></p>
+        <p className="auth-switch">{isRegister ? "Already have an account?" : "New to Fieldwise?"} <button type="button" onClick={openRegistration}>{isRegister ? "Sign in" : "Create an account"}</button></p>
         <p className="auth-public-note">The public crop library is available without signing in.</p>
       </motion.section>
+      {leavingForRegister && !isRegister && (
+        <motion.div
+          className="login-liquid-sweep"
+          aria-hidden="true"
+          initial={sweepAxis === "y" ? { y: "-110%", scaleY: 0.88 } : { x: "-110%", scaleX: 0.88 }}
+          animate={sweepAxis === "y" ? { y: "110%", scaleY: 1 } : { x: "110%", scaleX: 1 }}
+          transition={{ duration: 0.82, ease: [0.76, 0, 0.24, 1] }}
+          onAnimationComplete={() => {
+            setLeavingForRegister(false);
+            onNavigate("register");
+          }}
+        />
+      )}
     </main>
   );
 }

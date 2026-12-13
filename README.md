@@ -61,7 +61,7 @@ This assumes the standard MySQL Server 8.0 installation path; if yours differs, 
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Set the output as `FIELDWISE_AUTH_SECRET` in `.env`, and set `SARVAM_API_KEY` there to enable Sarvam speech recognition and speech playback. Set `GEMINI_API_KEY` to enable photo-based soil-report extraction and the text-only structured website agent; crop prediction does not call Gemini. Crop confidence is the Random Forest model's score and does not guarantee suitability. Quote the MySQL password in double quotes if it contains `#` or spaces. Adjust host, port, or `FIELDWISE_CORS_ORIGINS` only if your local setup differs. Do not commit `.env`; credentials are never included in source code. The backend also creates mapped tables and applies additive history migrations at startup.
+Set the output as `FIELDWISE_AUTH_SECRET` in `.env`, and set `SARVAM_API_KEY` there to enable Sarvam speech recognition and speech playback. Set `GEMINI_API_KEY` to enable photo-based soil-report extraction and the text-only structured website agent; crop prediction does not call Gemini. Crop confidence is the Random Forest model's score and does not guarantee suitability. The checked-in model was serialized with scikit-learn 1.9.1; `requirements.txt` pins that runtime for prediction and model training. Quote the MySQL password in double quotes if it contains `#` or spaces. Adjust host, port, or `FIELDWISE_CORS_ORIGINS` only if your local setup differs. Do not commit `.env`; credentials are never included in source code. The backend also creates mapped tables and applies additive history migrations at startup.
 
 ## Run the application
 

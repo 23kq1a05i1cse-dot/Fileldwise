@@ -14,6 +14,7 @@ htmlcov/
 .env
 .env.*
 !.env.example
+backend/uploads/profile-photos/
 frontend/.env
 frontend/.env.*
 *.pem

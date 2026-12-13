@@ -13,6 +13,17 @@ CREATE TABLE IF NOT EXISTS users (
   UNIQUE KEY uq_users_email (email)
 );
 
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id INT NOT NULL,
+  full_name VARCHAR(120) NULL,
+  phone_number VARCHAR(32) NULL,
+  photo_filename VARCHAR(48) NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id),
+  CONSTRAINT fk_user_profiles_user_id
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS prediction_history (
   id INT NOT NULL AUTO_INCREMENT,
   user_id INT NULL,

@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "./api.js";
+import { API_BASE_URL, api } from "./api.js";
 import { CROP_FALLBACK_IMAGE, getCropImageSrc } from "./cropImages.js";
 import { cropCatalog } from "./cropCatalog.js";
 import { AuthPage, PublicLandingPage, WelcomePage } from "./PublicPages.jsx";
+import ProfilePage from "./ProfilePage.jsx";
 import FieldwiseChatbot from "./Chatbot.jsx";
 import GeminiRecommendationTools from "./GeminiRecommendationTools.jsx";
 import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
@@ -24,6 +25,7 @@ import {
   ChartLine,
   ChartPie,
   CircleDot,
+  ChevronDown,
   CloudRain,
   CloudSun,
   Database,
@@ -37,6 +39,10 @@ import {
   Leaf,
   Lightbulb,
   LocateFixed,
+  LogOut,
+  Settings,
+  UserRound,
+  LoaderCircle,
   MapPin,
   MapPinned,
   RefreshCw,
@@ -81,9 +87,10 @@ const pagePaths = {
   dashboard: "/dashboard",
   history: "/history",
   about: "/about",
+  profile: "/profile",
 };
 
-const privatePages = new Set(["home", "overview", "recommend", "result", "dashboard", "history", "about"]);
+const privatePages = new Set(["home", "overview", "recommend", "result", "dashboard", "history", "about", "profile"]);
 
 function routeFromPath(pathname = window.location.pathname) {
   const recordMatch = pathname.match(/^\/predictions\/(\d+)\/?$/);
@@ -91,10 +98,25 @@ function routeFromPath(pathname = window.location.pathname) {
 
   const normalizedPath = pathname.replace(/\/+$/, "") || "/";
   if (normalizedPath === "/") {
-    return { page: "welcome", recordId: null };
+    return { page: window.location.hash ? "landing" : "welcome", recordId: null };
   }
   const page = Object.entries(pagePaths).find(([, path]) => path === normalizedPath)?.[0] || "home";
   return { page, recordId: null };
+}
+
+function scrollToLocationHash(behavior = "auto") {
+  const hash = window.location.hash.slice(1);
+  if (!hash) return false;
+  let targetId = hash;
+  try {
+    targetId = decodeURIComponent(hash);
+  } catch {
+    return false;
+  }
+  const target = document.getElementById(targetId);
+  if (!target) return false;
+  target.scrollIntoView({ behavior, block: "start" });
+  return true;
 }
 
 const indianStates = [
@@ -129,11 +151,13 @@ function loadPredictionSoilHealth(recordId) {
 
 export default function App() {
   const photoSeasonRequests = useRef(new Map());
+  const profileMenuRef = useRef(null);
   const pendingLandingScrollRef = useRef(false);
   const reduceMotion = useReducedMotion();
   const [page, setPage] = useState(() => routeFromPath().page);
   const [resultRecordId, setResultRecordId] = useState(() => routeFromPath().recordId);
   const [authUser, setAuthUser] = useState(null);
+  const [profileSummary, setProfileSummary] = useState(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");
@@ -166,11 +190,22 @@ export default function App() {
   const [error, setError] = useState("");
   const [pendingPredictionValues, setPendingPredictionValues] = useState(null);
   const [manualMethodVersion, setManualMethodVersion] = useState(0);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [profileSectionTarget, setProfileSectionTarget] = useState(null);
+
+  const updateAccountProfile = useCallback((profile) => {
+    setProfileSummary(profile);
+    setAuthUser((current) => current ? { ...current, email: profile.email } : current);
+  }, []);
 
   useLayoutEffect(() => {
-    if (page !== "landing" || !pendingLandingScrollRef.current) return;
-    pendingLandingScrollRef.current = false;
-    document.getElementById("crop-library")?.scrollIntoView({ behavior: "smooth" });
+    if (page !== "landing") return;
+    if (pendingLandingScrollRef.current) {
+      pendingLandingScrollRef.current = false;
+      document.getElementById("crop-library")?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    scrollToLocationHash("auto");
   }, [page]);
 
   useEffect(() => {
@@ -188,10 +223,28 @@ export default function App() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (!profileMenuOpen) return undefined;
+    function closeOnOutsideClick(event) {
+      if (!profileMenuRef.current?.contains(event.target)) setProfileMenuOpen(false);
+    }
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setProfileMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [profileMenuOpen]);
+
   useLayoutEffect(() => {
     const previousScrollRestoration = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
-    window.scrollTo({ top: 0, behavior: "auto" });
+    if (!scrollToLocationHash("auto")) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
     return () => {
       window.history.scrollRestoration = previousScrollRestoration;
     };
@@ -204,7 +257,11 @@ export default function App() {
       setResultRecordId(route.recordId);
       setError("");
       setAuthError("");
-      window.scrollTo({ top: 0, behavior: "auto" });
+      if (route.page === "landing" && window.location.hash) {
+        requestAnimationFrame(() => scrollToLocationHash("auto"));
+      } else {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
     }
 
     window.addEventListener("popstate", handlePopState);
@@ -236,11 +293,11 @@ export default function App() {
     }
   }, []);
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (offset = 0) => {
     setLoading(true);
     setError("");
     try {
-      const { data } = await api.get("/history", { params: { limit: 50 } });
+      const { data } = await api.get("/history", { params: { limit: 50, offset } });
       setHistory(data);
     } catch (requestError) {
       setError(friendlyError(requestError));
@@ -750,10 +807,24 @@ export default function App() {
     setError("");
     setAuthError("");
     setResultRecordId(null);
+    setProfileMenuOpen(false);
     setPage(nextPage);
     if (nextPage !== "recommend") setPendingPredictionValues(null);
     window.history.pushState({ page: nextPage }, "", pagePaths[nextPage] || "/");
     window.scrollTo({ top: 0, behavior: "auto" });
+  }
+
+  function openProfileSection(section) {
+    setProfileMenuOpen(false);
+    if (page !== "profile") {
+      setProfileSectionTarget(section);
+      navigate("profile");
+      return;
+    }
+    document.getElementById(section)?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "start",
+    });
   }
 
   function normalizeAgentValues(values = {}) {
@@ -772,6 +843,7 @@ export default function App() {
       "dashboard",
       "history",
       "about",
+      "profile",
     ]);
 
     if (authChecking) {
@@ -937,6 +1009,7 @@ export default function App() {
     try {
       await api.post("/auth/logout");
       setAuthUser(null);
+      setProfileSummary(null);
       setDashboard(null);
       setAnalyticsRecords(null);
       setHistory(null);
@@ -962,27 +1035,28 @@ export default function App() {
   }
 
   if (page === "welcome") {
-    return <><PageEntrance><WelcomePage onStart={() => navigate("landing")} /></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><WelcomePage onStart={() => navigate("landing")} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
   if (page === "landing") {
-    return <><PageEntrance><PublicLandingPage onNavigate={navigate} /></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><PublicLandingPage onNavigate={navigate} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
   if (page === "login" || page === "register" || (privatePages.has(page) && !authChecking && !authUser)) {
     return (
       <>
         <PageEntrance><AuthPage
+            key={page}
             mode={page === "register" ? "register" : "login"}
             onSubmit={submitAuth}
             onNavigate={navigate}
             error={authError}
             loading={authLoading || authChecking}
           /></PageEntrance>
-        <FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
+        <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
       </>
     );
   }
   if (privatePages.has(page) && authChecking) {
-    return <><PageEntrance><main className="auth-checking" role="status">Checking your Fieldwise session…</main></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><main className="auth-checking" role="status">Checking your Fieldwise session…</main></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
 
   return (
@@ -1021,7 +1095,44 @@ export default function App() {
       </aside>
 
       <main className="main-area">
-        <header className="topbar"><div>Workspace <span>/</span> {pageLabel(page)}</div><div className="topbar-right"><span className="live-dot" />Signed in</div></header>
+        <header className="topbar">
+          <div>Workspace <span>/</span> {pageLabel(page)}</div>
+          <div className="topbar-right">
+            <span className="topbar-session"><span className="live-dot" />Signed in</span>
+            <div className="topbar-account" ref={profileMenuRef}>
+              <button
+                type="button"
+                className="topbar-avatar"
+                aria-label="Open account menu"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                onClick={() => setProfileMenuOpen((open) => !open)}
+              >
+                {profileSummary?.photo_url
+                  ? <img src={`${API_BASE_URL}${profileSummary.photo_url}`} alt="" />
+                  : <span>{(profileSummary?.full_name || authUser?.email || "F").trim().charAt(0).toUpperCase()}</span>}
+                <AppIcon icon={ChevronDown} size={13} />
+              </button>
+              {profileMenuOpen && (
+                <div className="topbar-profile-menu" role="menu" aria-label="Account options">
+                  <div className="topbar-profile-identity">
+                    <strong>{profileSummary?.full_name || "Your account"}</strong>
+                    <small>{authUser?.email}</small>
+                  </div>
+                  <button type="button" role="menuitem" onClick={() => openProfileSection("profile-page-top")}>
+                    <AppIcon icon={UserRound} size={16} />Profile
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => openProfileSection("account-settings")}>
+                    <AppIcon icon={Settings} size={16} />Settings
+                  </button>
+                  <button type="button" role="menuitem" onClick={logout}>
+                    <AppIcon icon={LogOut} size={16} />Sign out
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
         <div className={`content content-${page}`}>
           {error && <div className="alert" role="alert"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
           <AnimatePresence mode="wait">
@@ -1132,15 +1243,29 @@ export default function App() {
                 onRefresh={refreshDashboardAnalytics}
                 onOpenRecord={openPredictionRecord}
               />}
-              {page === "history" && <HistoryPage data={history} loading={loading} onRefresh={loadHistory} onOpenRecord={openPredictionRecord} />}
+              {page === "history" && <HistoryPage
+                data={history}
+                loading={loading}
+                onRefresh={() => loadHistory(history?.offset || 0)}
+                onPageChange={loadHistory}
+                onOpenRecord={openPredictionRecord}
+              />}
               {page === "about" && <AboutPage onStart={() => navigate("recommend")} />}
+              {page === "profile" && <ProfilePage
+                initialProfile={profileSummary}
+                onProfileChange={updateAccountProfile}
+                scrollTarget={profileSectionTarget}
+                onSectionTargetHandled={setProfileSectionTarget}
+                onBack={() => navigate("overview")}
+                onLogout={logout}
+              />}
             </motion.div>
           </AnimatePresence>
         </div>
         <footer className="footer"><span>FIELDWISE · CROP RECOMMENDATION</span><span>Recommendations are decision support, not a guarantee of yield.</span></footer>
       </main>
     </div>
-    <FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
+    <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
     </>
   );
 }
@@ -1154,6 +1279,7 @@ function pageLabel(page) {
     dashboard: "Dashboard",
     history: "Prediction history",
     about: "About Fieldwise",
+    profile: "Profile",
   }[page];
 }
 
@@ -1269,7 +1395,7 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
           </div>
         </div>
         {crop ? <AnimatePresence mode="wait" initial={false}>
-          <motion.article className="crop-feature-card" key={crop.id} aria-label={`${crop.name}, crop ${activeCrop + 1} of ${filteredCrops.length}`} initial={reduceMotion ? false : { opacity: 0, x: 14 }} animate={{ opacity: 1, x: 0 }} exit={reduceMotion ? undefined : { opacity: 0, x: -14 }} transition={{ duration: reduceMotion ? 0 : 0.25 }}>
+          <motion.article className="crop-feature-card glow-frame" key={crop.id} aria-label={`${crop.name}, crop ${activeCrop + 1} of ${filteredCrops.length}`} initial={reduceMotion ? false : { opacity: 0, x: 14 }} animate={{ opacity: 1, x: 0 }} exit={reduceMotion ? undefined : { opacity: 0, x: -14 }} transition={{ duration: reduceMotion ? 0 : 0.25 }}>
             <div className="crop-feature-art"><img src={getCropImageSrc(crop.name)} alt={`Original ${crop.name.toLowerCase()} illustration`} loading={activeCrop === 0 ? "eager" : "lazy"} /></div>
             <div className="crop-feature-info"><span>{crop.type}</span><h3>{crop.name}</h3><p>{crop.description}</p><div className="crop-feature-season"><span>TYPICAL GROWING SEASON</span><b>{crop.season}</b></div></div>
           </motion.article>
@@ -1754,7 +1880,7 @@ function RecommendationPage({
           <p className="season-status" title={`${seasonNote} Season is saved for context only; it does not affect the model.`}>{seasonStatus}</p>
           <select id="season" value={season} onChange={(event) => onSeason(event.target.value)}><option value="">Not specified</option>{["Kharif", "Rabi", "Zaid"].map((item) => <option key={item}>{item}</option>)}</select>
         </div>
-        <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark glow-button" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}<AppIcon icon={ArrowRight} size={16} /></motion.button></div>
+        <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark glow-button" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon className={loading ? "recommendation-spinner" : ""} icon={loading ? LoaderCircle : Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}{!loading && <AppIcon icon={ArrowRight} size={16} />}</motion.button></div>
       </form></Reveal>
       </GeminiRecommendationTools>
     </div>
@@ -2257,11 +2383,22 @@ function InteractivePredictionTimeline({ records, loading, error }) {
   </article>;
 }
 
-function HistoryPage({ data, loading, onRefresh, onOpenRecord }) {
+function HistoryPage({ data, loading, onRefresh, onPageChange, onOpenRecord }) {
   return (
     <>
       <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />YOUR RECORDS</div><h1 className="glow-heading">Prediction<br /><em>history.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
-      {loading && !data ? <Reveal className="loading-state">Loading history…</Reveal> : data && <><HistoryTable items={data.items} onOpenRecord={onOpenRecord} />{data.total === 0 && <Reveal className="empty-state"><b>No records yet</b><p>Submit a recommendation to create real history.</p></Reveal>}</>}
+      {loading && !data ? <Reveal className="loading-state">Loading history…</Reveal> : data && <>
+        <HistoryTable items={data.items} onOpenRecord={onOpenRecord} />
+        {data.total === 0
+          ? <Reveal className="empty-state"><b>No records yet</b><p>Submit a recommendation to create real history.</p></Reveal>
+          : <div className="history-pagination" aria-label="Prediction history pages">
+            <span>Showing {data.offset + 1}–{Math.min(data.offset + data.items.length, data.total)} of {data.total}</span>
+            <div className="history-pagination-controls">
+              <button type="button" className="button button-outline" onClick={() => onPageChange(Math.max(0, data.offset - data.limit))} disabled={loading || data.offset === 0}>Previous</button>
+              <button type="button" className="button button-outline" onClick={() => onPageChange(data.offset + data.limit)} disabled={loading || data.offset + data.items.length >= data.total}>Next</button>
+            </div>
+          </div>}
+      </>}
     </>
   );
 }

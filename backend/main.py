@@ -3,12 +3,14 @@ from datetime import date, datetime
 import json
 import logging
 import os
+import re
+from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -29,12 +31,13 @@ from .chat import (
     requests_internal_details,
 )
 from .gemini import (
+    MAX_IMAGE_BYTES,
     extract_report,
     gemini_rate_limiter,
     interpret_agent,
 )
 from .database import Base, engine, get_db, migrate_prediction_history
-from .models import PredictionHistory, User
+from .models import PredictionHistory, User, UserProfile
 from .schemas import (
     AuthResponse,
     ChatRequest,
@@ -49,8 +52,12 @@ from .schemas import (
     LoginRequest,
     LocationDetails,
     LocationOption,
+    PasswordChangeRequest,
     PredictionRequest,
     PredictionResponse,
+    ProfileActivity,
+    ProfileResponse,
+    ProfileUpdate,
     RegisterRequest,
     SarvamSpeechRequest,
     SeasonResponse,
@@ -71,6 +78,14 @@ from .soil_health import analyze_soil_health
 from .weather import get_weather, reverse_geocode, search_locations
 
 logger = logging.getLogger(__name__)
+PROFILE_PHOTO_DIR = Path(
+    os.getenv(
+        "FIELDWISE_PROFILE_PHOTO_DIR",
+        str(Path(__file__).parent / "uploads" / "profile-photos"),
+    )
+).resolve()
+MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
+_PROFILE_PHOTO_FILES = re.compile(r"^[a-f0-9]{32}\.(?:jpg|png|webp)$")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -107,7 +122,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Content-Type"],
 )
 
@@ -172,6 +187,227 @@ def logout(response: Response):
         secure=_secure_cookie(),
         samesite="lax",
         path="/",
+    )
+
+
+def _profile_response(
+    db: Session, user: User, profile: UserProfile | None
+) -> ProfileResponse:
+    activity = [
+        ProfileActivity(
+            kind="account",
+            label="Account created",
+            occurred_at=user.created_at,
+        )
+    ]
+    if (
+        profile is not None
+        and profile.updated_at >= user.created_at
+        and (profile.full_name or profile.phone_number or profile.photo_filename)
+    ):
+        activity.append(
+            ProfileActivity(
+                kind="profile",
+                label="Profile details updated",
+                occurred_at=profile.updated_at,
+            )
+        )
+
+    predictions = db.scalars(
+        select(PredictionHistory)
+        .where(PredictionHistory.user_id == user.id)
+        .order_by(PredictionHistory.predicted_at.desc(), PredictionHistory.id.desc())
+        .limit(5)
+    ).all()
+    activity.extend(
+        ProfileActivity(
+            kind="prediction",
+            label=f"Crop recommendation: {record.recommended_crop.replace('_', ' ').title()}",
+            occurred_at=record.predicted_at,
+            record_id=record.id,
+        )
+        for record in predictions
+    )
+    activity.sort(key=lambda item: item.occurred_at, reverse=True)
+
+    return ProfileResponse(
+        full_name=profile.full_name if profile else None,
+        email=user.email,
+        phone_number=profile.phone_number if profile else None,
+        role=None,
+        created_at=user.created_at,
+        status="active",
+        photo_url="/profile/photo" if profile and profile.photo_filename else None,
+        activity=activity[:7],
+    )
+
+
+@app.get("/api/profile", response_model=ProfileResponse)
+def get_profile(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    profile = db.get(UserProfile, current_user.id)
+    return _profile_response(db, current_user, profile)
+
+
+@app.patch("/api/profile", response_model=ProfileResponse)
+def update_profile(
+    payload: ProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if "email" in payload.model_fields_set:
+        if not verify_password(payload.current_password or "", current_user.password_hash):
+            raise HTTPException(
+                status_code=400, detail="Current password is incorrect."
+            )
+        if payload.email is None:
+            raise HTTPException(status_code=422, detail="Enter an email address.")
+        if payload.email != current_user.email:
+            existing_user = db.scalar(
+                select(User).where(
+                    User.email == payload.email,
+                    User.id != current_user.id,
+                )
+            )
+            if existing_user is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An account with this email already exists.",
+                )
+            current_user.email = payload.email
+
+    profile = db.get(UserProfile, current_user.id)
+    if profile is None:
+        profile = UserProfile(user_id=current_user.id)
+        db.add(profile)
+    if "full_name" in payload.model_fields_set:
+        profile.full_name = payload.full_name
+    if "phone_number" in payload.model_fields_set:
+        profile.phone_number = payload.phone_number
+    try:
+        db.commit()
+        db.refresh(profile)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not save your profile."
+        ) from exc
+    return _profile_response(db, current_user, profile)
+
+
+@app.post("/api/profile/password", status_code=204)
+def change_password(
+    payload: PasswordChangeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=400, detail="Choose a password different from your current one."
+        )
+    current_user.password_hash = hash_password(payload.new_password)
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not update your password."
+        ) from exc
+
+
+def _profile_photo_extension(contents: bytes) -> str | None:
+    if contents.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if contents.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if len(contents) >= 12 and contents[:4] == b"RIFF" and contents[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+@app.post("/api/profile/photo", response_model=ProfileResponse)
+def upload_profile_photo(
+    photo: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    contents = photo.file.read(MAX_PROFILE_PHOTO_BYTES + 1)
+    if len(contents) > MAX_PROFILE_PHOTO_BYTES:
+        raise HTTPException(status_code=413, detail="Profile photos must be 5 MB or smaller.")
+    extension = _profile_photo_extension(contents)
+    if extension is None:
+        raise HTTPException(
+            status_code=415, detail="Use a PNG, JPEG, or WebP profile photo."
+        )
+
+    profile = db.get(UserProfile, current_user.id)
+    if profile is None:
+        profile = UserProfile(user_id=current_user.id)
+        db.add(profile)
+    old_filename = profile.photo_filename
+    filename = f"{uuid4().hex}.{extension}"
+    photo_path = PROFILE_PHOTO_DIR / filename
+    try:
+        PROFILE_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+        with photo_path.open("xb") as photo_file:
+            photo_file.write(contents)
+        profile.photo_filename = filename
+        db.commit()
+        db.refresh(profile)
+    except (OSError, SQLAlchemyError) as exc:
+        db.rollback()
+        try:
+            if photo_path.exists():
+                photo_path.unlink()
+        except OSError:
+            logger.warning("Could not remove an incomplete Fieldwise profile photo.")
+        raise HTTPException(
+            status_code=500, detail="Could not save your profile photo."
+        ) from exc
+
+    if old_filename and _PROFILE_PHOTO_FILES.fullmatch(old_filename):
+        old_path = PROFILE_PHOTO_DIR / old_filename
+        try:
+            if old_path.exists():
+                old_path.unlink()
+        except OSError:
+            logger.warning("Could not remove a replaced Fieldwise profile photo.")
+    return _profile_response(db, current_user, profile)
+
+
+@app.get("/api/profile/photo")
+def get_profile_photo(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    profile = db.get(UserProfile, current_user.id)
+    filename = profile.photo_filename if profile else None
+    if not filename or not _PROFILE_PHOTO_FILES.fullmatch(filename):
+        raise HTTPException(status_code=404, detail="No profile photo is available.")
+    photo_path = PROFILE_PHOTO_DIR / filename
+    if not photo_path.is_file():
+        raise HTTPException(status_code=404, detail="No profile photo is available.")
+    media_type = {
+        ".jpg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }[photo_path.suffix]
+    return FileResponse(
+        photo_path,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -249,7 +485,9 @@ async def gemini_report(
     if not gemini_rate_limiter.allow(client_ip):
         raise HTTPException(status_code=429, detail="Please wait before trying report extraction again.")
     mime_type = (file.content_type or "").lower()
-    image_bytes = await file.read()
+    image_bytes = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="The report image is too large.")
     return extract_report(image_bytes, mime_type)
 
 

@@ -126,6 +126,7 @@ export default function GeminiRecommendationTools({
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState("");
   const [photoProcessing, setPhotoProcessing] = useState(false);
+  const [photoDragActive, setPhotoDragActive] = useState(false);
   const [photoExtracted, setPhotoExtracted] = useState(false);
   const [photoError, setPhotoError] = useState("");
   const [photoWarnings, setPhotoWarnings] = useState([]);
@@ -196,6 +197,10 @@ export default function GeminiRecommendationTools({
   }
 
   function handlePhoto(file) {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setPhotoError("Choose a JPEG, PNG, or WebP soil-report image.");
+      return;
+    }
     resetPhotoAnalysis();
     setPhotoError("");
     setPhotoWarnings([]);
@@ -542,9 +547,32 @@ export default function GeminiRecommendationTools({
       </div>
 
       {method === "manual" ? children : (
-        <section className="gemini-photo-panel glow-frame" aria-label="Photo-based recommendation">
+        <section
+          className={`gemini-photo-panel glow-frame${photoDragActive ? " is-drag-active" : ""}`}
+          aria-label="Photo-based recommendation"
+          onDragEnter={(event) => {
+            event.preventDefault();
+            if (!photoProcessing) setPhotoDragActive(true);
+          }}
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = photoProcessing ? "none" : "copy";
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setPhotoDragActive(false);
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            setPhotoDragActive(false);
+            if (!photoProcessing && event.dataTransfer.files?.[0]) handlePhoto(event.dataTransfer.files[0]);
+          }}
+        >
           <div className="gemini-panel-heading">
             <div><b>Analyze a soil-test report</b><small>AI extracts visible values for you to review before requesting a crop recommendation.</small></div>
+          </div>
+          <div className="gemini-dropzone" aria-label="Drop a JPEG, PNG, or WebP soil report here">
+            <span><Upload size={20} aria-hidden="true" /></span>
+            <div><b>{photoDragActive ? "Drop your soil report" : photoFile ? photoFile.name : "Add a soil-report photo"}</b><small>Drag and drop, or choose a file below · JPEG, PNG, WebP</small></div>
           </div>
           <div className="gemini-photo-actions">
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(event) => event.target.files?.[0] && handlePhoto(event.target.files[0])} />

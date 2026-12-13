@@ -30,6 +30,68 @@ class UserResponse(BaseModel):
     email: str
 
 
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, max_length=120)
+    phone_number: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=254)
+    current_password: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("full_name", "phone_number")
+    @classmethod
+    def normalize_optional_text(cls, value: str | None) -> str | None:
+        normalized = value.strip() if value is not None else None
+        return normalized or None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_profile_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+    @model_validator(mode="after")
+    def require_profile_field(self):
+        profile_fields = {"full_name", "phone_number", "email"}
+        if not self.model_fields_set.intersection(profile_fields):
+            raise ValueError("Update at least one profile field.")
+        if "email" in self.model_fields_set:
+            if self.email is None:
+                raise ValueError("Enter an email address.")
+            if not self.current_password:
+                raise ValueError("Confirm your password to change your email.")
+        elif self.current_password is not None:
+            raise ValueError("A current password is only required to change your email.")
+        return self
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class ProfileActivity(BaseModel):
+    kind: Literal["account", "profile", "prediction"]
+    label: str
+    occurred_at: datetime
+    record_id: int | None = None
+
+
+class ProfileResponse(BaseModel):
+    full_name: str | None
+    email: str
+    phone_number: str | None
+    role: str | None
+    created_at: datetime
+    status: Literal["active"]
+    photo_url: str | None
+    activity: list[ProfileActivity]
+
+
 class AuthResponse(BaseModel):
     user: UserResponse
 
