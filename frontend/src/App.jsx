@@ -7,13 +7,13 @@ import FieldwiseChatbot from "./Chatbot.jsx";
 import GeminiRecommendationTools from "./GeminiRecommendationTools.jsx";
 import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
 import {
-  animate,
   AnimatePresence,
   motion,
-  useMotionValue,
   useReducedMotion,
+  useScroll,
   useTransform,
 } from "framer-motion";
+import { AnimatedNumber, PageEntrance, ScrollReveal as Reveal } from "./Motion.jsx";
 import {
   ArrowLeft,
   ArrowDown,
@@ -60,17 +60,16 @@ function IconLabel({ icon, children, className = "" }) {
 }
 
 const fields = [
-  { key: "N", label: "Nitrogen", unit: "N", min: 0, max: 140, step: 1 },
-  { key: "P", label: "Phosphorus", unit: "P", min: 5, max: 145, step: 1 },
-  { key: "K", label: "Potassium", unit: "K", min: 5, max: 205, step: 1 },
-  { key: "temperature", label: "Temperature", unit: "°C", min: 8.825674745, max: 43.67549305, step: 0.1 },
-  { key: "humidity", label: "Humidity", unit: "%", min: 14.25803981, max: 99.98187601, step: 0.1 },
-  { key: "ph", label: "Soil pH", unit: "", min: 3.504752314, max: 9.93509073, step: 0.1 },
-  { key: "rainfall", label: "Rainfall", unit: "mm", min: 20.21126747, max: 298.5601175, step: 0.1 },
+  { key: "N", label: "Nitrogen", unit: "N", min: 0, max: 1000, step: 1 },
+  { key: "P", label: "Phosphorus", unit: "P", min: 0, max: 1000, step: 1 },
+  { key: "K", label: "Potassium", unit: "K", min: 0, max: 1000, step: 1 },
+  { key: "temperature", label: "Temperature", unit: "°C", min: -20, max: 60, step: 0.1 },
+  { key: "humidity", label: "Humidity", unit: "%", min: 0, max: 100, step: 0.1 },
+  { key: "ph", label: "Soil pH", unit: "", min: 0, max: 14, step: 0.1 },
+  { key: "rainfall", label: "Rainfall", unit: "mm", min: 0, max: 5000, step: 0.1 },
 ];
 
 const emptyForm = Object.fromEntries(fields.map(({ key }) => [key, ""]));
-const AI_DISCOVERY_TRIGGER_PROBABILITY = 0.5;
 const pagePaths = {
   welcome: "/welcome",
   landing: "/",
@@ -86,21 +85,13 @@ const pagePaths = {
 
 const privatePages = new Set(["home", "overview", "recommend", "result", "dashboard", "history", "about"]);
 
-function hasCompletedWelcome() {
-  try {
-    return window.localStorage.getItem("fieldwise-welcome-complete") === "true";
-  } catch {
-    return false;
-  }
-}
-
 function routeFromPath(pathname = window.location.pathname) {
   const recordMatch = pathname.match(/^\/predictions\/(\d+)\/?$/);
   if (recordMatch) return { page: "result", recordId: Number(recordMatch[1]) };
 
   const normalizedPath = pathname.replace(/\/+$/, "") || "/";
   if (normalizedPath === "/") {
-    return { page: hasCompletedWelcome() ? "landing" : "welcome", recordId: null };
+    return { page: "welcome", recordId: null };
   }
   const page = Object.entries(pagePaths).find(([, path]) => path === normalizedPath)?.[0] || "home";
   return { page, recordId: null };
@@ -116,37 +107,6 @@ const indianStates = [
   "Dadra and Nagar Haveli and Daman and Diu", "Delhi", "Jammu and Kashmir",
   "Ladakh", "Lakshadweep", "Puducherry",
 ];
-
-function Reveal({ children, delay = 0, className = "" }) {
-  const reduceMotion = useReducedMotion();
-  return (
-    <motion.div
-      className={className}
-      initial={reduceMotion ? false : { opacity: 0, y: 24 }}
-      whileInView={reduceMotion ? { opacity: 1 } : { opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.12 }}
-      transition={{ duration: reduceMotion ? 0 : 0.65, delay: reduceMotion ? 0 : delay, ease: [0.22, 1, 0.36, 1] }}
-    >
-      {children}
-    </motion.div>
-  );
-}
-
-function AnimatedNumber({ value }) {
-  const reduceMotion = useReducedMotion();
-  const count = useMotionValue(0);
-  const rounded = useTransform(count, (current) => Math.round(current).toLocaleString());
-
-  useEffect(() => {
-    const controls = animate(count, value, {
-      duration: reduceMotion ? 0 : 1.15,
-      ease: "easeOut",
-    });
-    return () => controls.stop();
-  }, [count, reduceMotion, value]);
-
-  return <motion.span>{rounded}</motion.span>;
-}
 
 function friendlyError(error) {
   if (error.response?.data?.detail) return error.response.data.detail;
@@ -189,14 +149,9 @@ export default function App() {
   const [weather, setWeather] = useState(null);
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [useWeatherInputs, setUseWeatherInputs] = useState(false);
-  const [recommendationMode, setRecommendationMode] = useState("ml");
   const [result, setResult] = useState(null);
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
-  const [cropDiscovery, setCropDiscovery] = useState(null);
-  const [cropDiscoveryLoading, setCropDiscoveryLoading] = useState(false);
-  const [cropDiscoveryError, setCropDiscoveryError] = useState("");
-  const cropDiscoveryRequestId = useRef(0);
   const [dashboard, setDashboard] = useState(null);
   const [analyticsRecords, setAnalyticsRecords] = useState(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -247,10 +202,6 @@ export default function App() {
       const route = routeFromPath();
       setPage(route.page);
       setResultRecordId(route.recordId);
-      cropDiscoveryRequestId.current += 1;
-      setCropDiscovery(null);
-      setCropDiscoveryLoading(false);
-      setCropDiscoveryError("");
       setError("");
       setAuthError("");
       window.scrollTo({ top: 0, behavior: "auto" });
@@ -332,7 +283,9 @@ export default function App() {
     setResultLoading(true);
     api.get(`/history/${resultRecordId}`)
       .then(({ data }) => {
-        if (active) setResult(data);
+        if (active) {
+          setResult(data);
+        }
       })
       .catch((requestError) => {
         if (active) {
@@ -726,12 +679,18 @@ export default function App() {
     const predictionLocation = photoContext ? photoContext.location : location;
     const predictionWeather = photoContext ? photoContext.weather : weather;
     const predictionSeason = photoContext ? photoContext.season : season;
-    if (
-      predictionLocation.latitude == null ||
-      predictionLocation.longitude == null ||
-      !predictionLocation.state
-    ) {
-      throw new Error("Choose a state and location first.");
+    const enteredDistrict = photoContext ? "" : locationSearch.district.trim();
+    const enteredLocality = photoContext ? "" : locationSearch.locality.trim();
+    const predictionDistrict = predictionLocation.district || enteredDistrict || null;
+    const predictionLocationName =
+      predictionLocation.name || enteredLocality || predictionDistrict;
+    const hasLatitude = predictionLocation.latitude != null;
+    const hasLongitude = predictionLocation.longitude != null;
+    if (!predictionLocation.state || (!hasLatitude && !predictionDistrict && !predictionLocationName)) {
+      throw new Error("Choose a state and enter a district, or search for a place.");
+    }
+    if (hasLatitude !== hasLongitude) {
+      throw new Error("The selected location is incomplete. Search for the place again.");
     }
     setLoading(true);
     setError("");
@@ -739,9 +698,9 @@ export default function App() {
     try {
       const payload = Object.fromEntries(fields.map(({ key }) => [key, Number(values[key])]));
       payload.season = predictionSeason || null;
-      payload.location_name = predictionLocation.name;
+      payload.location_name = predictionLocationName;
       payload.state = predictionLocation.state;
-      payload.district = predictionLocation.district || null;
+      payload.district = predictionDistrict;
       payload.latitude = predictionLocation.latitude;
       payload.longitude = predictionLocation.longitude;
       payload.weather_temperature_2m = predictionWeather?.temperature_2m ?? null;
@@ -753,40 +712,15 @@ export default function App() {
       const { data } = await api.post(
         "/predictions",
         payload,
-        signal ? { signal } : undefined
+        { timeout: 65000, ...(signal ? { signal } : {}) }
       );
       openPredictionRecord(data.id);
-      if (
-        recommendationMode === "ai" ||
-        data.confidence < AI_DISCOVERY_TRIGGER_PROBABILITY
-      ) {
-        void requestCropDiscovery(data.id);
-      }
       return data;
     } catch (requestError) {
       if (signal?.aborted) throw requestError;
       throw new Error(friendlyError(requestError));
     } finally {
       setLoading(false);
-    }
-  }
-
-  async function requestCropDiscovery(recordId) {
-    const requestId = ++cropDiscoveryRequestId.current;
-    setCropDiscovery(null);
-    setCropDiscoveryError("");
-    setCropDiscoveryLoading(true);
-    try {
-      const { data } = await api.post(`/predictions/${recordId}/crop-discovery`);
-      if (requestId === cropDiscoveryRequestId.current) setCropDiscovery(data);
-    } catch (requestError) {
-      if (requestId === cropDiscoveryRequestId.current) {
-        setCropDiscoveryError(friendlyError(requestError));
-      }
-    } finally {
-      if (requestId === cropDiscoveryRequestId.current) {
-        setCropDiscoveryLoading(false);
-      }
     }
   }
 
@@ -816,17 +750,6 @@ export default function App() {
     setError("");
     setAuthError("");
     setResultRecordId(null);
-    cropDiscoveryRequestId.current += 1;
-    setCropDiscovery(null);
-    setCropDiscoveryLoading(false);
-    setCropDiscoveryError("");
-    if (nextPage === "landing") {
-      try {
-        window.localStorage.setItem("fieldwise-welcome-complete", "true");
-      } catch {
-        // Continue to the public landing page when browser storage is unavailable.
-      }
-    }
     setPage(nextPage);
     if (nextPage !== "recommend") setPendingPredictionValues(null);
     window.history.pushState({ page: nextPage }, "", pagePaths[nextPage] || "/");
@@ -1001,11 +924,6 @@ export default function App() {
     try {
       const { data } = await api.post(endpoint, credentials);
       setAuthUser(data.user);
-      try {
-        window.localStorage.setItem("fieldwise-welcome-complete", "true");
-      } catch {
-        // Authentication and routing do not depend on browser storage.
-      }
       navigate("overview");
     } catch (requestError) {
       setAuthError(friendlyError(requestError));
@@ -1037,10 +955,6 @@ export default function App() {
     setError("");
     setResult(null);
     setResultError("");
-    cropDiscoveryRequestId.current += 1;
-    setCropDiscovery(null);
-    setCropDiscoveryLoading(false);
-    setCropDiscoveryError("");
     setResultRecordId(id);
     setPage("result");
     window.history.pushState({ page: "result", recordId: id }, "", `/predictions/${id}`);
@@ -1048,27 +962,27 @@ export default function App() {
   }
 
   if (page === "welcome") {
-    return <><WelcomePage onStart={() => navigate("landing")} /><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><WelcomePage onStart={() => navigate("landing")} /></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
   if (page === "landing") {
-    return <><PublicLandingPage onNavigate={navigate} /><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><PublicLandingPage onNavigate={navigate} /></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
   if (page === "login" || page === "register" || (privatePages.has(page) && !authChecking && !authUser)) {
     return (
       <>
-        <AuthPage
-          mode={page === "register" ? "register" : "login"}
-          onSubmit={submitAuth}
-          onNavigate={navigate}
-          error={authError}
-          loading={authLoading || authChecking}
-        />
+        <PageEntrance><AuthPage
+            mode={page === "register" ? "register" : "login"}
+            onSubmit={submitAuth}
+            onNavigate={navigate}
+            error={authError}
+            loading={authLoading || authChecking}
+          /></PageEntrance>
         <FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
       </>
     );
   }
   if (privatePages.has(page) && authChecking) {
-    return <><main className="auth-checking" role="status">Checking your Fieldwise session…</main><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><main className="auth-checking" role="status">Checking your Fieldwise session…</main></PageEntrance><FieldwiseChatbot currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
   }
 
   return (
@@ -1076,7 +990,8 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <button className="brand" onClick={() => navigate("home")} aria-label="Fieldwise home">
-          <motion.img src="/fieldwise-logo.svg" alt="Fieldwise" whileHover={{ scale: 1.025 }} whileTap={{ scale: 0.98 }} />
+          <motion.img src="/fieldwise-logo.png" alt="Fieldwise" whileHover={{ scale: 1.025 }} whileTap={{ scale: 0.98 }} />
+          <span className="brand-wordmark"><strong>Fieldwise</strong><small>Smart Farming</small></span>
         </button>
         <div className="nav-caption">FARMING WORKSPACE</div>
         <nav className="side-nav">
@@ -1090,7 +1005,7 @@ export default function App() {
           ].map(([id, icon, label], index) => (
             <motion.button
               key={id}
-              className={`nav-link ${page === id ? "active" : ""}`}
+              className={`nav-link glow-underline ${page === id ? "active" : ""}`}
               onClick={() => navigate(id)}
               initial={{ opacity: 0, x: -10 }}
               animate={{ opacity: 1, x: 0 }}
@@ -1145,7 +1060,6 @@ export default function App() {
               {page === "recommend" && <RecommendationPage
                 form={form}
                 states={indianStates}
-                recommendationMode={recommendationMode}
                 season={season}
                 seasonNote={seasonNote}
                 seasonDetectionStatus={seasonDetectionStatus}
@@ -1188,7 +1102,6 @@ export default function App() {
                   setSeasonDetectionStatus(value ? "manual" : "none");
                 }}
                 onSubmit={submitPrediction}
-                onRecommendationMode={setRecommendationMode}
                 onSubmitExtracted={submitPredictionValues}
                 onDetectPhotoLocation={detectPhotoLocation}
                 onSearchPhotoLocation={searchPhotoLocation}
@@ -1199,10 +1112,6 @@ export default function App() {
               {page === "result" && resultLoading && <div className="loading-state" role="status">Loading saved prediction…</div>}
               {page === "result" && !resultLoading && result && <ResultPage
                 result={result}
-                cropDiscovery={cropDiscovery}
-                cropDiscoveryLoading={cropDiscoveryLoading}
-                cropDiscoveryError={cropDiscoveryError}
-                onDiscover={() => requestCropDiscovery(result.id)}
                 onAgain={() => navigate("recommend")}
                 onHistory={() => navigate("history")}
                 onSaveArea={savePredictionArea}
@@ -1273,6 +1182,12 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
   const [cropSearch, setCropSearch] = useState("");
   const [cropCategory, setCropCategory] = useState("All");
   const reduceMotion = useReducedMotion();
+  const heroRef = useRef(null);
+  const { scrollYProgress } = useScroll({
+    target: heroRef,
+    offset: ["start start", "end start"],
+  });
+  const heroParallax = useTransform(scrollYProgress, [0, 1], reduceMotion ? [0, 0] : [0, 24]);
   const categories = ["All", ...new Set(cropCatalog.map((crop) => crop.type))];
   const query = cropSearch.trim().toLocaleLowerCase();
   const filteredCrops = cropCatalog.filter((item) => {
@@ -1291,13 +1206,13 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
   };
   return (
     <div className="landing-page">
-      <section className="landing-hero">
+      <Reveal as="section" className="landing-hero" ref={heroRef}>
         <div className="landing-copy">
-          <div className="landing-kicker"><span className="brand-mini-mark"><img src="/fieldwise-mark.svg" alt="" /></span> FIELDWISE · AGRICULTURAL INTELLIGENCE</div>
-          <h1>Smarter Farming.<br /><em>Better Decisions.</em><br />Sustainable Growth.</h1>
-          <p>Make informed crop decisions with your soil measurements, local weather context and Fieldwise crop recommendations.</p>
+          <div className="landing-kicker"><span className="brand-mini-mark"><img src="/fieldwise-logo.png" alt="" /></span> FIELDWISE · AGRICULTURAL INTELLIGENCE</div>
+          <h1 className="glow-heading">Smarter Farming.<br /><em>Better Decisions.</em><br />Sustainable Growth.</h1>
+          <p>Review crop options using measured soil values and local context.</p>
           <div className="hero-actions">
-            <motion.button className="button button-dark" onClick={onStart} whileHover={{ y: -3 }} whileTap={{ scale: 0.97 }}>Get started <AppIcon icon={ArrowUpRight} size={16} /></motion.button>
+            <motion.button className="button button-dark glow-button" onClick={onStart} whileHover={{ y: -3 }} whileTap={{ scale: 0.97 }}>Get started <AppIcon icon={ArrowUpRight} size={16} /></motion.button>
             <motion.button className="button button-outline" onClick={onExplore} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}>Explore features <AppIcon icon={ArrowDown} size={16} /></motion.button>
           </div>
           <div className="landing-proof">
@@ -1308,7 +1223,7 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
           </div>
         </div>
         <div className="landing-art-wrap">
-          <motion.img className="landing-art-image" src="/fieldwise-landscape.svg" alt="Illustration of cultivated green fields, young crops and a connected sun" initial={reduceMotion ? false : { opacity: 0, scale: 1.04 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: reduceMotion ? 0 : 0.8 }} />
+          <motion.img className="landing-art-image" src="/fieldwise-landscape.svg" alt="Illustration of cultivated green fields, young crops and a connected sun" style={{ y: heroParallax }} initial={reduceMotion ? false : { opacity: 0, scale: 1.04 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: reduceMotion ? 0 : 0.8 }} />
           <motion.div className="landing-weather-card" initial={reduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1 }} transition={{ delay: reduceMotion ? 0 : 0.45, duration: reduceMotion ? 0 : 0.4 }}>
             <span className="weather-card-icon"><AppIcon icon={CloudSun} size={22} /></span>
             {weather
@@ -1317,32 +1232,32 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
           </motion.div>
           <div className="landing-art-caption"><span className="status-dot" /> Practical insights, rooted in real inputs</div>
         </div>
-      </section>
+      </Reveal>
 
-      <section className="landing-stat-strip" aria-label="Saved recommendation statistics">
-        <div><span>FIELD MEASUREMENTS</span><b>7 values</b><small>Soil and climate context</small></div>
-        <div><span>RECORDED ACTIVITY</span><b>{dashboard ? <AnimatedNumber value={dashboard.total_predictions} /> : "—"}</b><small>Saved recommendations</small></div>
-        <div><span>TOP RECORDED CROP</span><b className="stat-crop">{dashboard?.top_crop || (dashboard?.total_predictions === 0 ? "No records yet" : "—")}</b><small>From actual history, not a forecast</small></div>
-        <div className="landing-stat-note"><b>Decision support, not a guarantee.</b><small>Fieldwise predicts crop names only; it does not estimate yield or productivity.</small></div>
-      </section>
+      <Reveal as="section" className="landing-stat-strip" aria-label="Saved recommendation statistics">
+        <div><span>FIELD MEASUREMENTS</span><b className="glow-text">7 values</b><small>Soil and climate context</small></div>
+        <div><span>RECORDED ACTIVITY</span><b className="glow-text">{dashboard ? <AnimatedNumber value={dashboard.total_predictions} /> : "—"}</b><small>Saved recommendations</small></div>
+        <div><span>TOP RECORDED CROP</span><b className="stat-crop glow-text">{dashboard?.top_crop || (dashboard?.total_predictions === 0 ? "No records yet" : "—")}</b><small>From actual history, not a forecast</small></div>
+        <div className="landing-stat-note"><b>Decision support, not a guarantee.</b><small>Crop names only · no yield estimates.</small></div>
+      </Reveal>
 
-      <section id="landing-features" className="landing-section">
+      <Reveal as="section" id="landing-features" className="landing-section">
         <div className="section-heading">
           <div><div className="eyebrow"><span className="eyebrow-line" />MADE FOR FIELD DECISIONS</div><h2>Insight that starts<br /><em>with your field.</em></h2></div>
-          <p>One clear workflow connects location context and measured soil data without guessing what your field needs.</p>
+          <p>Location, soil and climate inputs in one clear workflow.</p>
         </div>
         <div className="feature-grid">
-          <FeatureCard number="01" title="Start with the place" text="Use browser location or search for a place. Regional season calendars keep local context in view." icon={MapPin} />
-          <FeatureCard number="02" title="Bring measured soil data" text="Enter N, P, K and pH from your Soil Health Card. Fieldwise never fills in missing soil values." icon={Sprout} />
-          <FeatureCard number="03" title="Review your recommendation" text="See the suggested crop, confidence indicator and saved field details." icon={TrendingUp} />
+          <FeatureCard number="01" title="Start with the place" text="Find local weather and regional season context." icon={MapPin} />
+          <FeatureCard number="02" title="Bring measured soil data" text="Enter N, P, K and pH from your soil report." icon={Sprout} />
+          <FeatureCard number="03" title="Review your recommendation" text="See the suggested crop and confidence score." icon={TrendingUp} />
         </div>
-      </section>
+      </Reveal>
 
-      <section className="crop-showcase">
+      <Reveal as="section" className="crop-showcase">
         <div className="crop-showcase-copy">
           <div className="eyebrow"><span className="eyebrow-line" />CROPS IN AGRICULTURE</div>
           <h2>Rooted in the<br /><em>real world.</em></h2>
-          <p>Explore supported crop recommendations. Search or filter the library; growing seasons vary by region.</p>
+          <p>Search or filter the supported crop classes.</p>
           <label className="crop-search"><AppIcon icon={Search} size={18} /><input type="search" value={cropSearch} onChange={(event) => changeCropSearch(event.target.value)} placeholder="Search crops" aria-label="Search crop classes" /></label>
           <div className="crop-categories" aria-label="Filter by crop category">
             {categories.map((category) => <button key={category} type="button" className={cropCategory === category ? "active" : ""} aria-pressed={cropCategory === category} onClick={() => changeCropCategory(category)}>{category}</button>)}
@@ -1359,19 +1274,19 @@ function WorkspaceHomePage({ dashboard, weather, onStart, onExplore }) {
             <div className="crop-feature-info"><span>{crop.type}</span><h3>{crop.name}</h3><p>{crop.description}</p><div className="crop-feature-season"><span>TYPICAL GROWING SEASON</span><b>{crop.season}</b></div></div>
           </motion.article>
         </AnimatePresence> : <div className="crop-empty-state"><b>No matching crop classes</b><span>Try a different search or category.</span></div>}
-      </section>
+      </Reveal>
 
-      <section className="landing-cta">
+      <Reveal as="section" className="landing-cta">
         <div><span className="eyebrow">A CLEARER START FOR YOUR NEXT DECISION</span><h2>Know your inputs.<br /><em>Explore your options.</em></h2></div>
-        <motion.button className="button button-dark" onClick={onStart} whileHover={{ y: -3 }} whileTap={{ scale: 0.97 }}>Start a recommendation <AppIcon icon={ArrowUpRight} size={16} /></motion.button>
-      </section>
+        <motion.button className="button button-dark glow-button" onClick={onStart} whileHover={{ y: -3 }} whileTap={{ scale: 0.97 }}>Start a recommendation <AppIcon icon={ArrowUpRight} size={16} /></motion.button>
+      </Reveal>
     </div>
   );
 }
 
 function FeatureCard({ number, title, text, icon }) {
   const reduceMotion = useReducedMotion();
-  return <Reveal className="feature-reveal"><motion.article className="feature-card" whileHover={reduceMotion ? undefined : { y: -5 }} transition={{ duration: reduceMotion ? 0 : 0.2 }}><span className="feature-card-top"><b>{number}</b><i><AppIcon icon={icon} size={21} /></i></span><h3>{title}</h3><p>{text}</p></motion.article></Reveal>;
+  return <Reveal className="feature-reveal"><motion.article className="feature-card glow-frame" whileHover={reduceMotion ? undefined : { y: -5 }} transition={{ duration: reduceMotion ? 0 : 0.2 }}><span className="feature-card-top"><b>{number}</b><i><AppIcon icon={icon} size={21} /></i></span><h3>{title}</h3><p>{text}</p></motion.article></Reveal>;
 }
 
 function OverviewPage({ data, loading, records, recordsLoading, recordsError, timeAnalytics, timeAnalyticsLoading, timeAnalyticsError, location, weather, season, onDetectLocation, detectingLocation, onStart, onHistory, onDashboard, onOpenRecord }) {
@@ -1390,22 +1305,22 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
 
   return (
     <div className="overview-page">
-      <Reveal><section className="overview-welcome">
-        <div><div className="eyebrow"><span className="eyebrow-line" />FIELDWISE OVERVIEW</div><h1>{greeting}, farmer.<br /><em>Grounded in your field.</em></h1><p>Saved predictions · local context · recent activity</p></div>
-        <div className="overview-actions"><button className="button button-outline" onClick={onDashboard}>View dashboard <AppIcon icon={ArrowUpRight} size={16} /></button><button className="button button-dark" onClick={onStart}>New recommendation <AppIcon icon={Sprout} size={16} /></button></div>
-      </section></Reveal>
+      <Reveal as="section" className="overview-welcome">
+        <div><div className="eyebrow"><span className="eyebrow-line" />FIELDWISE OVERVIEW</div><h1 className="glow-heading">{greeting}, farmer.<br /><em>Grounded in your field.</em></h1><p>Saved predictions · local context · recent activity</p></div>
+        <div className="overview-actions"><button className="button button-outline" onClick={onDashboard}>View dashboard <AppIcon icon={ArrowUpRight} size={16} /></button><button className="button button-dark glow-button" onClick={onStart}>New recommendation <AppIcon icon={Sprout} size={16} /></button></div>
+      </Reveal>
 
       {loading && !data
         ? <div className="overview-skeleton" aria-label="Loading saved field data" aria-busy="true"><div /><div /><div /><div /></div>
         : data && <>
-          <section className="overview-metrics">
+          <Reveal as="section" className="overview-metrics">
             <Metric icon={Database} label="SAVED RECOMMENDATIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Records in your database" />
             <Metric icon={Sprout} label="UNIQUE CROPS RECOMMENDED" value={data.crop_distribution.length} note="Distinct saved crop classes" />
             <Metric icon={Gauge} label="AVERAGE PREDICTION CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="A system score, not a guarantee of suitability" />
-          </section>
+          </Reveal>
 
-          <section className="overview-feature-grid">
-            <article className="overview-panel weather-panel">
+          <Reveal as="section" className="overview-feature-grid">
+            <article className="overview-panel weather-panel glow-frame">
               <div className="panel-heading"><div><span className="panel-eyebrow">LOCAL WEATHER</span><h2>{weatherSnapshot ? (weatherSnapshot.weather_code != null ? weatherDescription(weatherSnapshot.weather_code) : "Weather context") : "Weather at your field"}</h2></div><span className="weather-sun"><AppIcon icon={CloudSun} size={22} /></span></div>
               <p className="panel-location">{liveLocation || savedLocation || "Location not selected"}{weatherSnapshot && <span>{isLiveWeather ? " · Live lookup" : " · Latest saved reading"}</span>}</p>
               {weatherSnapshot ? <div className="overview-weather-values">
@@ -1416,23 +1331,23 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
               {weatherSnapshot && <small className="weather-footnote">{weatherSnapshot.current_time || weatherSnapshot.weather_current_time || "Daily precipitation is forecast, not model rainfall."} · Open-Meteo</small>}
             </article>
 
-            <article className="overview-panel season-panel">
+            <article className="overview-panel season-panel glow-frame">
               <div className="panel-heading"><div><span className="panel-eyebrow">REGIONAL SEASON</span><h2>{displayedSeason || "Season not detected"}</h2></div><span className="season-icon"><AppIcon icon={Wheat} size={22} /></span></div>
               <p className="panel-location">{seasonNote}</p>
               <SeasonTimelineVisualization currentSeason={season} distribution={data.season_distribution} />
               <p className="season-disclaimer">Regional timing varies. Confirm sowing dates with local agricultural guidance; season is metadata, not a model feature.</p>
             </article>
-          </section>
+          </Reveal>
 
-          <section className="overview-chart-grid">
+          <Reveal as="section" className="overview-chart-grid">
             <CropDistributionDonut items={data.crop_distribution} />
             <OverviewTimeAnalytics data={timeAnalytics} loading={timeAnalyticsLoading} error={timeAnalyticsError} />
-          </section>
-          <section className="overview-chart-grid overview-single-chart">
+          </Reveal>
+          <Reveal as="section" className="overview-chart-grid overview-single-chart">
             <HorizontalCropBars items={data.crop_distribution} />
-          </section>
+          </Reveal>
 
-          <section className="overview-feature-grid lower-grid">
+          <Reveal as="section" className="overview-feature-grid lower-grid">
             <article className="overview-panel soil-panel">
               <div className="panel-heading"><div><span className="panel-eyebrow">SOIL HEALTH</span><h2>Use measured values</h2></div><span className="soil-icon"><AppIcon icon={Sprout} size={22} /></span></div>
               {latestSoil ? <><p className="panel-location"><AppIcon icon={CalendarDays} size={14} /> Latest saved input · {new Date(latestSoil.predicted_at).toLocaleDateString()}</p><div className="soil-values">{[["Nitrogen", latestSoil.nitrogen, "N"], ["Phosphorus", latestSoil.phosphorus, "P"], ["Potassium", latestSoil.potassium, "K"], ["Soil pH", latestSoil.ph, "pH"]].map(([label, value, unit]) => <div key={unit}><small>{label}</small><b>{value}</b><span>{unit}</span></div>)}</div></> : <div className="widget-empty"><p>No soil inputs have been saved yet. Enter values from your Soil Health Card or lab report.</p><button className="button button-dark" onClick={onStart}>Add measured soil values <AppIcon icon={ArrowUpRight} size={16} /></button></div>}
@@ -1441,12 +1356,12 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
               <div className="panel-heading"><div><span className="panel-eyebrow">FIELDWISE NOTES</span><h2>Keep context clear</h2></div><span className="note-icon"><AppIcon icon={Lightbulb} size={22} /></span></div>
               <ul className="field-notes"><li title="Keep each soil result linked to its sample location and date."><b>Plot readings</b><span>Location + date</span></li><li title="Daily precipitation forecast is not substituted for model rainfall input."><b>Forecast ≠ measurement</b><span>Rainfall stays separate</span></li><li title="Confirm crop and season decisions with local agricultural guidance."><b>Check local guidance</b><span>Regional advice</span></li></ul>
             </article>
-          </section>
+          </Reveal>
 
-          <section className="overview-activity">
+          <Reveal as="section" className="overview-activity">
             <div className="activity-heading"><div><span className="panel-eyebrow">RECENT ACTIVITY</span><h2>Your saved recommendations</h2></div><button className="button button-outline" onClick={onHistory}>View full history <AppIcon icon={ArrowUpRight} size={16} /></button></div>
             {recent.length ? <HistoryTable items={recent} onOpenRecord={onOpenRecord} /> : <div className="empty-state"><b>No recommendation history yet</b><p>When you save a prediction, its real record will appear here.</p><button className="button button-dark" onClick={onStart}>Create your first recommendation</button></div>}
-          </section>
+          </Reveal>
         </>}
     </div>
   );
@@ -1712,8 +1627,8 @@ function HorizontalCropBars({ items }) {
 
 function AboutPage({ onStart }) {
   return <div className="about-page">
-    <Reveal><section className="about-hero"><img src="/fieldwise-mark.svg" alt="" /><div><div className="eyebrow"><span className="eyebrow-line" />ABOUT FIELDWISE</div><h1>Technology in service<br /><em>of better decisions.</em></h1><p>Fieldwise connects field measurements and local context to an existing crop classification model—clearly, and without inventing missing inputs.</p></div></section></Reveal>
-    <div className="about-grid">
+    <Reveal as="section" className="about-hero"><img src="/fieldwise-logo.png" alt="" /><div><div className="eyebrow"><span className="eyebrow-line" />ABOUT FIELDWISE</div><h1 className="glow-heading">Technology in service<br /><em>of better decisions.</em></h1><p>We connect measured field inputs with local context. Missing values are never guessed.</p></div></Reveal>
+    <Reveal className="about-grid">
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={BrainCircuit} size={20} /></span><div><span className="panel-eyebrow">FIELD INSIGHTS</span><h2>Crop recommendations</h2></div></div><div className="about-visual-values" title="Suggestions use seven measured soil and climate values. The confidence indicator is not a guarantee of suitability or yield."><span><AppIcon icon={Database} size={14} />7 measurements</span><span><AppIcon icon={Sprout} size={14} />Crop suggestion</span><span><AppIcon icon={Gauge} size={14} />Confidence</span></div></article>
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Database} size={20} /></span><div><span className="panel-eyebrow">YOUR FIELD RECORDS</span><h2>Your saved recommendations</h2></div></div><div className="about-visual-values" title="Your recommendations use saved field details. Farmer-entered soil values and forecast weather remain separate."><span><AppIcon icon={History} size={14} />Your history</span><span><AppIcon icon={Sprout} size={14} />Measured soil</span><span><AppIcon icon={CloudRain} size={14} />Forecast separate</span></div></article>
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={MapPin} size={20} /></span><div><span className="panel-eyebrow">LOCAL CONTEXT</span><h2>Designed for your region</h2></div></div><div className="about-visual-values" title="Location comes from GPS or place search. Open-Meteo supplies weather and regional season calendars provide metadata only."><span><AppIcon icon={LocateFixed} size={14} />GPS / search</span><span><AppIcon icon={CloudSun} size={14} />Weather</span><span><AppIcon icon={Wheat} size={14} />Season metadata</span></div></article>
@@ -1723,15 +1638,14 @@ function AboutPage({ onStart }) {
         <li><AppIcon icon={Database} size={16} /> Saved recommendations</li>
         <li><AppIcon icon={BrainCircuit} size={16} /> Regional season information</li>
       </ul></article>
-    </div>
-    <section className="about-cta"><div><h2>Ready to assess your field?</h2><p>Bring your latest Soil Health Card values to start.</p></div><button className="button button-dark" onClick={onStart}>New recommendation <AppIcon icon={ArrowUpRight} size={16} /></button></section>
+    </Reveal>
+    <Reveal as="section" className="about-cta glow-frame"><div><h2 className="glow-heading">Ready to assess your field?</h2><p>Bring measured soil values to start.</p></div><button className="button button-dark glow-button" onClick={onStart}>New recommendation <AppIcon icon={ArrowUpRight} size={16} /></button></Reveal>
   </div>;
 }
 
 function RecommendationPage({
   form,
   states,
-  recommendationMode,
   season,
   seasonNote,
   seasonDetectionStatus,
@@ -1754,7 +1668,6 @@ function RecommendationPage({
   onChange,
   onSeason,
   onSubmit,
-  onRecommendationMode,
   onSubmitExtracted,
   onDetectPhotoLocation,
   onSearchPhotoLocation,
@@ -1775,7 +1688,7 @@ function RecommendationPage({
 
   return (
     <div className="recommendation-page">
-      <Reveal><div className="page-intro"><div className="eyebrow"><span className="eyebrow-line" />FIELD ASSESSMENT</div><h1>Tell us about<br /><em>your field.</em></h1></div></Reveal>
+      <Reveal><div className="page-intro"><div className="eyebrow"><span className="eyebrow-line" />FIELD ASSESSMENT</div><h1 className="glow-heading">Tell us about<br /><em>your field.</em></h1></div></Reveal>
       <GeminiRecommendationTools
         states={states}
         loading={loading}
@@ -1786,11 +1699,12 @@ function RecommendationPage({
         onDetectSeason={onDetectPhotoSeason}
         forceManualVersion={manualMethodVersion}
       >
-      <Reveal delay={0.1}><form className="recommend-form" onSubmit={onSubmit}>
-        <div className="form-section-title"><span>01</span><AppIcon className="form-section-icon" icon={MapPin} size={19} /><div><b>Field location</b><small>Detect location or enter it below.</small></div></div>
+      <Reveal delay={0.1}><form className="recommend-form glow-frame" onSubmit={onSubmit}>
+        <div className="form-section-title"><span className="glow-badge">01</span><AppIcon className="form-section-icon" icon={MapPin} size={19} /><div><b>Field location</b><small>Detect location or enter it below.</small></div></div>
         <div className="location-tools">
           <motion.button className="button button-outline" type="button" onClick={onDetectLocation} disabled={detectingLocation} whileHover={{ y: -2 }} whileTap={{ scale: 0.97}}><AppIcon icon={LocateFixed} size={17} />{detectingLocation ? "Detecting…" : "Detect location"}</motion.button>
           <p className="location-attribution" title="Address labels may be approximate."><span>Coordinates sent to OpenStreetMap and Open-Meteo.</span> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
+          <p className="field-note">A state and district are enough; exact coordinates and live weather are optional.</p>
           <div className="location-grid">
             <label className="location-field"><span className="location-field-label">State / UT</span>
               <select value={location.state} onChange={(event) => onLocationChange("state", event.target.value)}>
@@ -1818,7 +1732,7 @@ function RecommendationPage({
           {!location.state && <p className="field-note">Choose a state for season detection.</p>}
         </div>
 
-        <div className="form-section-title section-gap"><span>02</span><AppIcon className="form-section-icon" icon={CloudSun} size={19} /><div><b>Weather</b><small>Current conditions and daily forecast.</small></div></div>
+        <div className="form-section-title section-gap"><span className="glow-badge">02</span><AppIcon className="form-section-icon" icon={CloudSun} size={19} /><div><b>Weather</b><small>Current conditions and daily forecast.</small></div></div>
         <div className="weather-toolbar"><motion.button className="button button-outline" type="button" onClick={onFetchWeather} disabled={weatherLoading || location.latitude == null} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={CloudSun} size={17} />{weatherLoading ? "Fetching…" : "Fetch weather"}</motion.button>
           {!weather && <span>{location.latitude == null ? "Choose a location to fetch weather." : "Weather not loaded; enter climate values below."}</span>}
           {weather && <span className="weather-source">Live estimate · Open-Meteo</span>}
@@ -1830,9 +1744,9 @@ function RecommendationPage({
         </div>}
         {weather && <label className="weather-consent"><input type="checkbox" checked={useWeatherInputs} onChange={(event) => onUseWeatherInputs(event.target.checked)} /><span title="These are current conditions, not crop-cycle averages. Use them only if they represent your field.">Use current temperature and humidity values <AppIcon icon={Info} size={14} /></span></label>}
 
-        <div className="form-section-title section-gap"><span>03</span><AppIcon className="form-section-icon" icon={Sprout} size={19} /><div><b>Soil test</b><small>Use measured values from your Soil Health Card or lab report.</small></div></div>
+        <div className="form-section-title section-gap"><span className="glow-badge">03</span><AppIcon className="form-section-icon" icon={Sprout} size={19} /><div><b>Soil test</b><small>Use measured values from your Soil Health Card or lab report.</small></div></div>
         <div className="form-grid soil-input-grid">{fields.filter((field) => ["N", "P", "K", "ph"].includes(field.key)).map((field) => <MeasurementField key={field.key} field={field} value={form[field.key]} onChange={onChange} />)}</div>
-        <div className="form-section-title section-gap"><span>04</span><AppIcon className="form-section-icon" icon={Thermometer} size={19} /><div><b>Climate inputs</b><small>Enter crop-relevant values; weather estimates are optional.</small></div></div>
+        <div className="form-section-title section-gap"><span className="glow-badge">04</span><AppIcon className="form-section-icon" icon={Thermometer} size={19} /><div><b>Climate inputs</b><small>Enter crop-relevant values; weather estimates are optional.</small></div></div>
         <div className="form-grid">{fields.filter((field) => ["temperature", "humidity", "rainfall"].includes(field.key)).map((field) => <MeasurementField key={field.key} field={field} value={form[field.key]} onChange={onChange} />)}</div>
         <p className="field-note rainfall-note" title="Enter measured rainfall. A daily forecast is not a seasonal rainfall measurement."><AppIcon icon={CloudRain} size={14} />Entered rainfall is separate; the daily forecast is not used.</p>
         <div className="season-field">
@@ -1840,20 +1754,7 @@ function RecommendationPage({
           <p className="season-status" title={`${seasonNote} Season is saved for context only; it does not affect the model.`}>{seasonStatus}</p>
           <select id="season" value={season} onChange={(event) => onSeason(event.target.value)}><option value="">Not specified</option>{["Kharif", "Rabi", "Zaid"].map((item) => <option key={item}>{item}</option>)}</select>
         </div>
-        <div className="form-section-title section-gap"><span>05</span><AppIcon className="form-section-icon" icon={BrainCircuit} size={19} /><div><b>Recommendation type</b><small>Additional crop research keeps your primary recommendation unchanged.</small></div></div>
-        <fieldset className="recommendation-mode-options">
-          <legend className="visually-hidden">Choose a crop recommendation method</legend>
-          <label className={recommendationMode === "ml" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
-            <input type="radio" name="recommendation-mode" value="ml" checked={recommendationMode === "ml"} onChange={() => onRecommendationMode("ml")} />
-            <span><b>Standard crop recommendation</b><small>Use your measured soil and climate values.</small></span>
-          </label>
-          <label className={recommendationMode === "ai" ? "recommendation-mode-option selected" : "recommendation-mode-option"}>
-            <input type="radio" name="recommendation-mode" value="ai" checked={recommendationMode === "ai"} onChange={() => onRecommendationMode("ai")} />
-            <span><b>AI-assisted crop discovery</b><small>Research sourced alternatives for further consideration.</small></span>
-          </label>
-        </fieldset>
-        <p className="recommendation-mode-note">Sourced alternatives may be offered for further consideration. They remain separate from your primary recommendation and do not guarantee suitability.</p>
-        <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}<AppIcon icon={ArrowRight} size={16} /></motion.button></div>
+        <div className="form-bottom"><span>Crop name only · no yield estimate.</span><motion.button className="button button-dark glow-button" type="submit" disabled={loading} whileHover={{ y: -2, scale: 1.02 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={18} />{loading ? "Recommending…" : "Recommend crop"}<AppIcon icon={ArrowRight} size={16} /></motion.button></div>
       </form></Reveal>
       </GeminiRecommendationTools>
     </div>
@@ -1881,7 +1782,7 @@ function MeasurementField({ field, value, onChange }) {
       ? "Forecast is separate"
       : "Current weather optional";
   const validationLabel = field.key === "ph" ? "pH" : field.label.toLowerCase();
-  const inputTitle = `Allowed model range: ${field.min} to ${field.max}${field.unit ? ` ${field.unit}` : ""}`;
+  const inputTitle = `Allowed entry range: ${field.min} to ${field.max}${field.unit ? ` ${field.unit}` : ""}`;
   return <motion.div className="measurement-field" initial={{ opacity: 0, y: 12 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.45 }} whileHover={{ y: -3 }}><label htmlFor={`measurement-${field.key}`}><AppIcon icon={fieldIcons[field.key]} size={15} /><span>{field.label} {field.unit && <span>{field.unit}</span>}</span></label><input id={`measurement-${field.key}`} type="number" required min={field.min} max={field.max} step={field.step === 1 ? 1 : "any"} value={value} onChange={(event) => onChange(field.key, event.target.value)} onInvalid={(event) => { const input = event.currentTarget; input.setCustomValidity(input.validity.valueMissing ? `Enter ${validationLabel} value.` : `Enter a valid ${validationLabel} value.`); }} onInput={(event) => event.currentTarget.setCustomValidity("")} placeholder={["N", "P", "K", "ph"].includes(field.key) ? "Soil report value" : "Enter value"} title={inputTitle} /><small title={inputTitle}>{helper}</small></motion.div>;
 }
 
@@ -1905,26 +1806,25 @@ function ResultCropImage({ crop }) {
 }
 
 function UnavailablePredictionPage({ message, onHistory }) {
-  return <section className="unavailable-result overview-panel">
+  return <Reveal as="section" className="unavailable-result overview-panel">
     <div className="eyebrow"><span className="eyebrow-line" />PREDICTION RECORD</div>
     <h1>Record unavailable</h1>
     <p>{message}</p>
     <button className="button button-dark" type="button" onClick={onHistory}><AppIcon icon={ArrowLeft} size={16} />Back to History</button>
-  </section>;
+  </Reveal>;
 }
 
 function ResultPage({
   result,
-  cropDiscovery,
-  cropDiscoveryLoading,
-  cropDiscoveryError,
-  onDiscover,
   onAgain,
   onHistory,
   onSaveArea,
   loadSoilHealth,
 }) {
-  const percent = (result.confidence * 100).toFixed(1);
+  const percent = result.confidence == null ? null : (result.confidence * 100).toFixed(1);
+  const primaryCropInfo = cropCatalog.find(
+    (crop) => crop.id === result.recommended_crop.toLocaleLowerCase().replace(/[\s_-]+/g, ""),
+  );
   const modelInputs = [
     ["Nitrogen (N)", result.nitrogen],
     ["Phosphorus (P)", result.phosphorus],
@@ -1932,32 +1832,37 @@ function ResultPage({
     ["Temperature", `${result.temperature} °C`],
     ["Humidity", `${result.humidity}%`],
     ["Soil pH", result.ph],
-    ["Model rainfall", `${result.rainfall} mm`],
+    ["Rainfall", `${result.rainfall} mm`],
   ];
   return (
     <motion.section className="result-layout" initial={{ opacity: 0, scale: 0.985 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.55 }}>
-      <motion.div className="result-main" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.08, duration: 0.55 }}>
+      <motion.div className="result-main glow-frame" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.08, duration: 0.55 }}>
         <div className="eyebrow"><span className="eyebrow-line" />YOUR FIELD RECOMMENDATION</div>
         <div className="result-crop-hero">
-          <ResultCropImage key={result.recommended_crop} crop={result.recommended_crop} />
+          <ResultCropImage
+            key={result.recommended_crop}
+            crop={result.recommended_crop}
+          />
           <div className="result-crop-copy">
             <motion.div className="result-icon" animate={{ rotate: [0, 8, -8, 0], scale: [1, 1.08, 1] }} transition={{ duration: 1.2, delay: 0.35 }}><AppIcon icon={Sprout} size={24} /></motion.div>
-            <p className="result-label">RECOMMENDED CROP</p>
-            <h1>{result.recommended_crop}</h1>
+            <p className="result-label">FIELDWISE RECOMMENDATION</p>
+            <h1 className="glow-heading">{result.recommended_crop}</h1>
             <p className="result-description">A crop suggestion based on the soil and climate values you provided.</p>
           </div>
         </div>
-        <div className="confidence-card">
-          <div className="confidence-heading"><IconLabel icon={Gauge}>Prediction confidence</IconLabel><motion.b initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }}>{percent}%</motion.b></div>
+        {percent != null && <div className="confidence-card glow-frame glow-stat">
+          <div className="confidence-heading"><IconLabel icon={Gauge}>Recommendation confidence</IconLabel><motion.b initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.5 }}>{percent}%</motion.b></div>
           <div className="confidence-track"><motion.i initial={{ width: 0 }} animate={{ width: `${Math.min(100, result.confidence * 100)}%` }} transition={{ duration: 1, delay: 0.35, ease: [0.22, 1, 0.36, 1] }} /></div>
-          <small>This confidence indicator is not a guarantee of suitability or yield.</small>
-        </div>
+          <small>This score is not a calibrated probability of suitability or yield.</small>
+        </div>}
+        {result.recommendation_note && <p className={`recommendation-note ${result.recommendation_source === "uncertain" ? "uncertain" : ""}`} role="status">{result.recommendation_note}</p>}
+        {primaryCropInfo && <CropCatalogEvidence crop={primaryCropInfo} />}
         <div className="result-actions">
-          <motion.button className="button button-dark" onClick={onAgain} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={17} />New recommendation</motion.button>
+          <motion.button className="button button-dark glow-button" onClick={onAgain} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={Sprout} size={17} />New recommendation</motion.button>
           <motion.button className="button button-outline" onClick={onHistory} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={ArrowLeft} size={16} />Back to History</motion.button>
         </div>
       </motion.div>
-      <Reveal delay={0.18} className="result-side">
+      <Reveal delay={0.18} className="result-side glow-frame">
         <div className="result-side-label">PREDICTION RECORD</div>
         <div className="record-row"><IconLabel icon={Database}>Record ID</IconLabel><b>#{result.id}</b></div>
         <div className="record-row"><IconLabel icon={CalendarDays}>Prediction date</IconLabel><b>{new Date(result.predicted_at).toLocaleString()}</b></div>
@@ -1973,96 +1878,43 @@ function ResultPage({
         <div className="season-note muted"><b><AppIcon icon={CloudRain} size={15} />Rainfall note</b><p>Entered rainfall is shown separately from the daily forecast.</p></div>
         <div className="season-note muted"><b><AppIcon icon={Info} size={15} />Productivity / yield</b><p>Fieldwise does not predict productivity or yield.</p></div>
       </Reveal>
-      <CropDiscoveryPanel
-        mlCrop={result.recommended_crop}
-        discovery={cropDiscovery}
-        loading={cropDiscoveryLoading}
-        error={cropDiscoveryError}
-        onDiscover={onDiscover}
-      />
-      <Suspense fallback={<p className="soil-health-loading" role="status">Loading soil health section…</p>}>
-        <SoilHealthFertilizerPanel
-          result={result}
-          onSaveArea={onSaveArea}
-          loadSoilHealth={loadSoilHealth}
-          formatError={friendlyError}
-        />
-      </Suspense>
+      <Reveal className="result-soil-reveal">
+        <Suspense fallback={<p className="soil-health-loading" role="status">Loading soil health section…</p>}>
+          <SoilHealthFertilizerPanel
+            result={result}
+            onSaveArea={onSaveArea}
+            loadSoilHealth={loadSoilHealth}
+            formatError={friendlyError}
+          />
+        </Suspense>
+      </Reveal>
     </motion.section>
   );
 }
 
-function CropDiscoveryPanel({ mlCrop, discovery, loading, error, onDiscover }) {
+function CropCatalogEvidence({ crop }) {
   return (
-    <section className="crop-discovery-panel" aria-labelledby="crop-discovery-title">
-      <div className="crop-discovery-heading">
-        <div>
-          <div className="eyebrow"><span className="eyebrow-line" />AI-ASSISTED · GOOGLE SEARCH GROUNDED</div>
-          <h2 id="crop-discovery-title">Explore crops beyond the model</h2>
-          <p>Your primary recommendation remains <b>{mlCrop}</b>. Researched alternatives are separate suggestions and do not replace it.</p>
-        </div>
-        {!discovery && !loading && <button className="button button-outline" type="button" onClick={onDiscover}><AppIcon icon={Search} size={16} />Research alternatives</button>}
-      </div>
-      {loading && <div className="crop-discovery-status" role="status" aria-busy="true"><span className="crop-discovery-spinner" />Researching regional crop guidance and verifying sources…</div>}
-      {error && !loading && <div className="crop-discovery-error" role="alert"><p>{error}</p><button className="button button-outline" type="button" onClick={onDiscover}>Retry research</button></div>}
-      {discovery && !loading && <>
-        <p className={discovery.status === "insufficient" ? "crop-discovery-note insufficient" : "crop-discovery-note"}>{discovery.note}</p>
-        {discovery.recommendations.length > 0 && <div className="crop-discovery-grid">
-          {discovery.recommendations.map((crop) => <CropDiscoveryCard key={crop.crop_name} crop={crop} />)}
-        </div>}
-        {discovery.status === "insufficient" && <button className="button button-outline" type="button" onClick={onDiscover}>Search again</button>}
-        <p className="crop-discovery-disclaimer">Research is guidance to review with local agricultural extension. It does not guarantee suitability, yield, or profitability.</p>
-      </>}
-      {!discovery && !loading && !error && <p className="crop-discovery-note">Research can provide sourced alternatives for you to review separately from your primary recommendation.</p>}
-    </section>
-  );
-}
-
-function CropDiscoveryCard({ crop }) {
-  return (
-    <article className="crop-discovery-card">
-      <div className="crop-discovery-card-heading">
-        <div className="crop-discovery-image">
-          <img
-            src={getCropImageSrc(crop.crop_name)}
-            alt={`${crop.crop_name} illustration`}
-            loading="lazy"
-            decoding="async"
-            onError={(event) => {
-              if (event.currentTarget.getAttribute("src") !== CROP_FALLBACK_IMAGE) {
-                event.currentTarget.src = CROP_FALLBACK_IMAGE;
-              }
-            }}
-          />
-        </div>
-        <div><span className="crop-discovery-badge">AI-ASSISTED</span><h3>{crop.crop_name}</h3></div>
-      </div>
-      <p className="crop-discovery-reason">{crop.reason}</p>
-      <dl className="crop-discovery-details">
-        <div><dt>Soil compatibility</dt><dd>{crop.soil_compatibility}</dd></div>
-        <div><dt>Weather compatibility</dt><dd>{crop.weather_compatibility}</dd></div>
-        <div><dt>Season</dt><dd>{crop.suitable_season}</dd></div>
-        <div><dt>Soil requirements</dt><dd>{crop.soil_requirements}</dd></div>
-        <div><dt>Water needs</dt><dd>{crop.water_requirements}</dd></div>
-        <div><dt>Regional suitability</dt><dd>{crop.regional_suitability}</dd></div>
+    <Reveal as="section" className="primary-crop-evidence" aria-label="Crop information and suitability">
+      <h2>Crop information</h2>
+      <p>{crop.description}</p>
+      <dl className="crop-info-details">
+        <div><dt>Typical growing season</dt><dd>{crop.season}</dd></div>
+        <div><dt>Field suitability</dt><dd>The recommendation uses the soil and climate values you entered. Confirm crop-specific requirements with local agricultural guidance.</dd></div>
       </dl>
-      {crop.advantages.length > 0 && <div className="crop-discovery-list"><b>Potential advantages</b><ul>{crop.advantages.map((item) => <li key={item}>{item}</li>)}</ul></div>}
-      {crop.limitations.length > 0 && <div className="crop-discovery-list limitations"><b>Limitations to check</b><ul>{crop.limitations.map((item) => <li key={item}>{item}</li>)}</ul></div>}
-      {crop.sources.length > 0 && <div className="crop-discovery-sources"><b>Research sources</b>{crop.sources.map((source) => <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer">{source.title}</a>)}</div>}
-    </article>
+    </Reveal>
   );
 }
 
 function DashboardPage({ data, loading, records, recordsLoading, recordsError, timeAnalytics, timeAnalyticsLoading, timeAnalyticsError, analyticsRange, onRangeChange, onRefresh, onOpenRecord }) {
   return (
     <div className="dashboard-page">
-      <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />FIELD ANALYTICS</div><h1>Crop intelligence<br /><em>dashboard.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading || recordsLoading || timeAnalyticsLoading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
+      <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />FIELD ANALYTICS</div><h1 className="glow-heading">Crop intelligence<br /><em>dashboard.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading || recordsLoading || timeAnalyticsLoading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
       {loading && !data ? <div className="overview-skeleton" aria-label="Loading saved data" aria-busy="true"><div /><div /><div /><div /></div> : data && <>
-        <div className="metric-grid"><Metric icon={Database} label="TOTAL PREDICTIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Saved recommendations" /><Metric icon={Sprout} label="MOST RECOMMENDED" value={data.top_crop || "—"} note={data.top_crop ? "In saved history" : "No crop records yet"} /><Metric icon={Wheat} label="CROPS IN HISTORY" value={data.crop_distribution.length} note="Distinct crops in saved history" /><Metric icon={Gauge} label="AVERAGE CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="Not a guarantee of suitability" /></div>
-        <section className="dashboard-visual-grid">
+        <Reveal className="metric-grid"><Metric icon={Database} label="TOTAL PREDICTIONS" value={<AnimatedNumber value={data.total_predictions} />} note="Saved recommendations" /><Metric icon={Sprout} label="MOST RECOMMENDED" value={data.top_crop || "—"} note={data.top_crop ? "In saved history" : "No crop records yet"} /><Metric icon={Wheat} label="CROPS IN HISTORY" value={data.crop_distribution.length} note="Distinct crops in saved history" /><Metric icon={Gauge} label="AVERAGE CONFIDENCE" value={data.average_confidence == null ? "—" : `${(data.average_confidence * 100).toFixed(1)}%`} note="Not a guarantee of suitability" /></Reveal>
+        <Reveal as="section" className="dashboard-visual-grid">
           <CropTreemap items={data.crop_distribution} />
           <PredictionConfidenceGauge value={data.average_confidence} />
-        </section>
+        </Reveal>
         <DashboardTimeAnalytics
           data={timeAnalytics}
           loading={timeAnalyticsLoading}
@@ -2070,18 +1922,18 @@ function DashboardPage({ data, loading, records, recordsLoading, recordsError, t
           range={analyticsRange}
           onRangeChange={onRangeChange}
         />
-        <section className="dashboard-visual-grid">
+        <Reveal as="section" className="dashboard-visual-grid">
           <SoilParameterRadar records={records} loading={recordsLoading} error={recordsError} />
           <SoilRelationshipScatter records={records} loading={recordsLoading} error={recordsError} />
-        </section>
-        <section className="dashboard-visual-grid">
+        </Reveal>
+        <Reveal as="section" className="dashboard-visual-grid">
           <CropSeasonHeatmap records={records} loading={recordsLoading} error={recordsError} />
           <SavedLocationPlot records={records} loading={recordsLoading} error={recordsError} />
-        </section>
-        <section className="dashboard-visual-grid dashboard-single-visual">
+        </Reveal>
+        <Reveal as="section" className="dashboard-visual-grid dashboard-single-visual">
           <InteractivePredictionTimeline records={records} loading={recordsLoading} error={recordsError} />
-        </section>
-        {data.recent.length ? <HistoryTable items={data.recent} onOpenRecord={onOpenRecord} /> : <div className="empty-state"><b>No saved recommendations yet</b><p>Your database-backed statistics and recent records will appear here after the first recommendation.</p></div>}
+        </Reveal>
+        {data.recent.length ? <HistoryTable items={data.recent} onOpenRecord={onOpenRecord} /> : <Reveal className="empty-state"><b>No saved recommendations yet</b><p>Saved activity appears after your first recommendation.</p></Reveal>}
       </>}
     </div>
   );
@@ -2089,7 +1941,7 @@ function DashboardPage({ data, loading, records, recordsLoading, recordsError, t
 
 function DashboardTimeAnalytics({ data, loading, error, range, onRangeChange }) {
   const comparison = data?.comparison;
-  return <section className="overview-panel dashboard-time-analytics">
+  return <Reveal as="section" className="overview-panel dashboard-time-analytics">
     <div className="dashboard-time-heading">
       <ChartPanelHeading eyebrow="COMPLETE PREDICTION HISTORY" title="Daily, monthly and yearly trends" icon={ChartLine} />
       <div className="time-range-controls">
@@ -2121,7 +1973,7 @@ function DashboardTimeAnalytics({ data, loading, error, range, onRangeChange }) 
         </article>)}
       </div>
     </>}
-  </section>;
+  </Reveal>;
 }
 
 function TimeComparisonCard({ label, range, rangeEnd, count }) {
@@ -2388,14 +2240,14 @@ function InteractivePredictionTimeline({ records, loading, error }) {
   const [selectedId, setSelectedId] = useState(null);
   const latest = records?.slice(0, 10) || [];
   return <article className="overview-panel chart-panel prediction-timeline">
-    <ChartPanelHeading eyebrow="SAVED DATABASE HISTORY" title="Prediction timeline" icon={History} />
+    <ChartPanelHeading eyebrow="SAVED RECOMMENDATION HISTORY" title="Prediction timeline" icon={History} />
     {!records || !latest.length ? <ChartEmptyState loading={loading} error={error} empty="No saved prediction history is available yet." /> : <>
       <ol>{latest.map((record) => {
         const expanded = selectedId === record.id;
         return <li key={record.id} className={expanded ? "expanded" : ""}>
           <span className="timeline-node" />
           <button type="button" className="timeline-entry" aria-expanded={expanded} onClick={() => setSelectedId(expanded ? null : record.id)}>
-            <span className="timeline-date">{new Date(record.predicted_at).toLocaleString()}</span><b>{record.recommended_crop}</b><span>{(record.confidence * 100).toFixed(1)}% confidence</span>
+            <span className="timeline-date">{new Date(record.predicted_at).toLocaleString()}</span><b>{record.recommended_crop}</b><span>{record.confidence == null ? "Confidence unavailable" : `${(record.confidence * 100).toFixed(1)}% confidence`}</span>
             {expanded && <span className="timeline-details"><span>{locationLabel(record.location_name, record.district, record.state) || "Location not recorded"} · {record.season || "Season not specified"}</span><span>N {record.nitrogen} · P {record.phosphorus} · K {record.potassium} · pH {record.ph}</span><span>{record.temperature} °C · {record.humidity}% RH · entered rainfall {record.rainfall} mm</span>{record.weather_daily_precipitation_mm != null && <span>Saved daily forecast: {record.weather_daily_precipitation_mm} mm · not observed rainfall</span>}</span>}
           </button>
         </li>;
@@ -2408,22 +2260,22 @@ function InteractivePredictionTimeline({ records, loading, error }) {
 function HistoryPage({ data, loading, onRefresh, onOpenRecord }) {
   return (
     <>
-      <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />YOUR RECORDS</div><h1>Prediction<br /><em>history.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
-      {loading && !data ? <div className="loading-state">Loading history…</div> : data && <><HistoryTable items={data.items} onOpenRecord={onOpenRecord} />{data.total === 0 && <div className="empty-state"><b>No records yet</b><p>Submit a recommendation to create real history.</p></div>}</>}
+      <Reveal><div className="page-header"><div><div className="eyebrow"><span className="eyebrow-line" />YOUR RECORDS</div><h1 className="glow-heading">Prediction<br /><em>history.</em></h1></div><motion.button className="button button-outline" onClick={onRefresh} disabled={loading} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={RefreshCw} size={16} />Refresh</motion.button></div></Reveal>
+      {loading && !data ? <Reveal className="loading-state">Loading history…</Reveal> : data && <><HistoryTable items={data.items} onOpenRecord={onOpenRecord} />{data.total === 0 && <Reveal className="empty-state"><b>No records yet</b><p>Submit a recommendation to create real history.</p></Reveal>}</>}
     </>
   );
 }
 
 function Metric({ icon = Database, label, value, note }) {
   const reduceMotion = useReducedMotion();
-  return <motion.article className="metric-card" initial={reduceMotion ? false : { opacity: 0, y: 18 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.55 }} whileHover={reduceMotion ? undefined : { y: -5 }}><div className="metric-card-top"><span>{label}</span><i className="metric-icon"><AppIcon icon={icon} size={19} /></i></div><b>{value}</b><small>{note}</small></motion.article>;
+  return <motion.article className="metric-card glow-frame" initial={reduceMotion ? false : { opacity: 0, y: 18 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: reduceMotion ? 0 : 0.55 }} whileHover={reduceMotion ? undefined : { y: -5 }}><div className="metric-card-top"><span>{label}</span><i className="metric-icon"><AppIcon icon={icon} size={19} /></i></div><b className="glow-text">{value}</b><small>{note}</small></motion.article>;
 }
 
 function HistoryTable({ items = [], onOpenRecord }) {
   if (!items.length) return null;
-  return <Reveal delay={0.12} className="table-wrap"><table><thead><tr><th><IconLabel icon={Sprout}>CROP</IconLabel></th><th><IconLabel icon={Gauge}>CONFIDENCE</IconLabel></th><th><IconLabel icon={MapPin}>LOCATION</IconLabel></th><th><IconLabel icon={Wheat}>SEASON</IconLabel></th><th>N · P · K</th><th><IconLabel icon={CalendarDays}>DATE</IconLabel></th></tr></thead><tbody>{items.map((item) => <motion.tr key={item.id} initial={{ opacity: 0, y: 8 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }}><td data-label="Crop"><a className="crop-name crop-name-link" href={`/predictions/${item.id}`} onClick={(event) => {
+  return <Reveal delay={0.12} className="table-wrap glow-frame"><table><thead><tr><th><IconLabel icon={Sprout}>CROP</IconLabel></th><th><IconLabel icon={Gauge}>CONFIDENCE</IconLabel></th><th><IconLabel icon={MapPin}>LOCATION</IconLabel></th><th><IconLabel icon={Wheat}>SEASON</IconLabel></th><th>N · P · K</th><th><IconLabel icon={CalendarDays}>DATE</IconLabel></th></tr></thead><tbody>{items.map((item) => <motion.tr key={item.id} initial={{ opacity: 0, y: 8 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }}><td data-label="Crop"><a className="crop-name crop-name-link" href={`/predictions/${item.id}`} onClick={(event) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     onOpenRecord(item.id);
-  }}><AppIcon icon={Sprout} size={15} />{item.recommended_crop}</a></td><td data-label="Confidence"><IconLabel icon={Gauge}>{(item.confidence * 100).toFixed(1)}%</IconLabel></td><td data-label="Location"><IconLabel icon={MapPin}>{locationLabel(item.location_name, item.district, item.state) || "—"}</IconLabel></td><td data-label="Season"><IconLabel icon={Wheat}>{item.season || "—"}</IconLabel></td><td data-label="N · P · K">{item.nitrogen} · {item.phosphorus} · {item.potassium}</td><td data-label="Date"><IconLabel icon={CalendarDays}>{new Date(item.predicted_at).toLocaleString()}</IconLabel></td></motion.tr>)}</tbody></table></Reveal>;
+  }}><AppIcon icon={Sprout} size={15} />{item.recommended_crop}</a></td><td data-label="Confidence"><IconLabel icon={Gauge}>{item.confidence == null ? "Unavailable" : `${(item.confidence * 100).toFixed(1)}%`}</IconLabel></td><td data-label="Location"><IconLabel icon={MapPin}>{locationLabel(item.location_name, item.district, item.state) || "—"}</IconLabel></td><td data-label="Season"><IconLabel icon={Wheat}>{item.season || "—"}</IconLabel></td><td data-label="N · P · K">{item.nitrogen} · {item.phosphorus} · {item.potassium}</td><td data-label="Date"><IconLabel icon={CalendarDays}>{new Date(item.predicted_at).toLocaleString()}</IconLabel></td></motion.tr>)}</tbody></table></Reveal>;
 }

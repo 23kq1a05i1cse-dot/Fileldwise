@@ -271,6 +271,8 @@ class ModelInputTests(unittest.TestCase):
         observed_columns = []
 
         class FakeModel:
+            classes_ = ["maize", "rice"]
+
             def predict(self, row):
                 observed_columns.append(list(row.columns))
                 return ["rice"]
@@ -289,14 +291,15 @@ class ModelInputTests(unittest.TestCase):
             "rainfall": 202.9,
         }
         with patch("backend.services.get_model", return_value=FakeModel()):
-            crop, confidence = predict_crop(values)
+            crop = predict_crop(values)
 
         self.assertEqual(
             FEATURES,
             ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"],
         )
         self.assertEqual(observed_columns, [FEATURES, FEATURES])
-        self.assertEqual((crop, confidence), ("rice", 0.8))
+        self.assertEqual((crop.crop, crop.confidence), ("rice", 0.8))
+        self.assertAlmostEqual(crop.margin, 0.6)
 
     def test_prediction_failure_does_not_return_internal_error_details(self):
         class FakeModel:

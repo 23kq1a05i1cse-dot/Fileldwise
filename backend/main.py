@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime
+import json
+import logging
 import os
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -26,7 +28,6 @@ from .chat import (
     internal_details_refusal,
     requests_internal_details,
 )
-from .crop_discovery import discover_crops
 from .gemini import (
     extract_report,
     gemini_rate_limiter,
@@ -38,7 +39,6 @@ from .schemas import (
     AuthResponse,
     ChatRequest,
     ChatResponse,
-    CropDiscoveryResponse,
     GeminiReportResponse,
     GeminiAgentRequest,
     GeminiAgentResponse,
@@ -70,6 +70,7 @@ from .speech import (
 from .soil_health import analyze_soil_health
 from .weather import get_weather, reverse_geocode, search_locations
 
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -82,7 +83,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Agricultural Crop Recommendation API",
     description=(
-        "Provides crop recommendations and optional, source-grounded crop discovery. "
+        "Provides crop recommendations from measured field inputs. "
         "Season and yield suitability are not guaranteed."
     ),
     version="1.0.0",
@@ -283,12 +284,12 @@ def current_season(
 
 @app.post("/api/predictions", response_model=PredictionResponse)
 def create_prediction(
-    request: PredictionRequest,
+    payload: PredictionRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    values = request.model_dump()
-    crop, confidence = predict_crop(values)
+    values = payload.model_dump()
+    prediction = predict_crop(values)
     record = PredictionHistory(
         user_id=current_user.id,
         nitrogen=values["N"],
@@ -298,8 +299,10 @@ def create_prediction(
         humidity=values["humidity"],
         ph=values["ph"],
         rainfall=values["rainfall"],
-        recommended_crop=crop,
-        confidence=confidence,
+        recommended_crop=prediction.crop,
+        confidence=prediction.confidence,
+        recommendation_source="ml",
+        recommendation_note=None,
         season=values["season"],
         location_name=values["location_name"],
         state=values["state"],
@@ -313,6 +316,7 @@ def create_prediction(
         weather_current_time=values["weather_current_time"],
         weather_source=values["weather_source"],
     )
+
     db.add(record)
     try:
         db.commit()
@@ -327,6 +331,8 @@ def create_prediction(
         id=record.id,
         recommended_crop=record.recommended_crop,
         confidence=record.confidence,
+        recommendation_source=record.recommendation_source,
+        recommendation_note=record.recommendation_note,
         rainfall=record.rainfall,
         season=record.season,
         seasonal_suitability=(
@@ -345,33 +351,6 @@ def create_prediction(
         weather_current_time=record.weather_current_time,
         weather_source=record.weather_source,
     )
-
-
-@app.post(
-    "/api/predictions/{record_id}/crop-discovery",
-    response_model=CropDiscoveryResponse,
-)
-def discover_prediction_crops(
-    record_id: int,
-    request: Request,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    client_ip = request.client.host if request.client else "unknown"
-    if not gemini_rate_limiter.allow(client_ip):
-        raise HTTPException(
-            status_code=429,
-            detail="Please wait before requesting crop discovery again.",
-        )
-    record = db.scalar(
-        select(PredictionHistory).where(
-            PredictionHistory.id == record_id,
-            PredictionHistory.user_id == current_user.id,
-        )
-    )
-    if record is None:
-        raise HTTPException(status_code=404, detail="Prediction record not found.")
-    return discover_crops(record)
 
 
 @app.get("/api/history", response_model=HistoryResponse)

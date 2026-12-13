@@ -4,19 +4,20 @@ Fieldwise helps farmers explore crop recommendations using soil and environmenta
 
 - Recommendations use nitrogen, phosphorus, potassium, temperature, humidity, pH, and rainfall values.
 - Results show a recommendation confidence indicator, not a guarantee of suitability or yield.
+- Crop recommendations use the existing trained model only. The model's confidence is displayed as a score, not a guarantee of agricultural suitability.
 - Season selection is saved for reference; recommendations are based on the entered soil and environmental conditions.
 - Fieldwise does not predict productivity or yield.
 - Soil guidance avoids unsupported deficiency claims and unverified fertilizer rates. Product links are references, not prescriptions.
 
 The Fieldwise frontend includes a first-visit welcome screen, a public landing page, separate login and registration pages, and the existing recommendation, Overview, dashboard, history, and About views. Public pages do not require an account. Workspace and prediction data are available only after login; saved predictions and analytics are scoped to the signed-in user.
 
-Input validation uses the observed min/max feature ranges in `Crop_recommendation.csv`; values outside those ranges are rejected rather than silently extrapolated.
+Input validation rejects physically invalid values. Inputs outside the model's training distribution can still produce less reliable predictions; review the reported confidence and verify measurements with local agricultural guidance.
 
 The recommendation form can use browser geolocation or search Indian locations by state, district, and town/village. Open-Meteo's non-commercial search and forecast APIs are called by the backend and do not require an API key. GPS coordinates are reverse-geocoded through OpenStreetMap Nominatim to populate locality, district, and state; the same location selection automatically fetches weather. Reverse-geocoded addresses are approximate and must be checked. Nominatim requests are user-triggered, cached, limited to at most one per second, and attributed in the UI. Set `REVERSE_GEOCODING_URL` in `.env` to switch to a compatible provider.
 
 Current 2 m temperature and relative humidity are shown as Open-Meteo modeled current conditions; a farmer must opt in before copying them into the model fields. The displayed daily precipitation is forecast context only: it is stored separately and is never substituted for the model's `rainfall` input. Enter model rainfall and soil N/P/K/pH from a suitable measurement/report; soil values are never guessed or auto-filled.
 
-Optional crop discovery can provide additional possibilities with supporting sources. These suggestions are exploratory and do not guarantee crop suitability, yield, or profit. If discovery is unavailable, the original recommendation remains accessible.
+Gemini remains available for photo-based soil-report extraction and the text-only structured website agent. It is not called by crop prediction.
 
 The voice assistant supports speech input and spoken responses in multiple Indian languages, including English, Telugu, and Hindi. It can navigate Fieldwise and help with recommendation forms; microphone, network, and service errors are reported so users can retry.
 
@@ -31,11 +32,11 @@ requirements-test.txt    Dependencies for running tests
 .env.example             Local development configuration template
 ```
 
-Local setup requires the configured application services and database. Existing prediction records are retained, and private history is scoped to the signed-in account.
+Local setup requires the configured application services and database. Existing prediction records are retained, and private history is scoped to the signed-in account. Startup adds prediction-history metadata to existing history tables without discarding records.
 
 Authentication uses an HttpOnly, SameSite=Lax signed session cookie. Set `FIELDWISE_AUTH_SECRET` to a random secret in `.env` so sessions remain valid across backend restarts. The cookie defaults to `Secure` in production; set `COOKIE_SECURE=false` only for local HTTP development. `FIELDWISE_CORS_ORIGINS` is a comma-separated allowlist for the frontend origins.
 
-Season guidance varies by region and should be checked against local cropping practices. Soil report upload/extraction is not enabled; verified report values can be entered manually.
+Season guidance varies by region and should be checked against local cropping practices. Gemini can extract reported values from an uploaded soil-report photo; extracted values should be verified before use.
 
 ## Windows setup (PowerShell)
 
@@ -60,7 +61,7 @@ This assumes the standard MySQL Server 8.0 installation path; if yours differs, 
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Set the output as `FIELDWISE_AUTH_SECRET` in `.env`, and set `SARVAM_API_KEY` there to enable Sarvam speech recognition and speech playback. Set `GEMINI_API_KEY` if you want to use Gemini-powered crop discovery and the text-only structured website agent. Quote the MySQL password in double quotes if it contains `#` or spaces. Adjust host, port, or `FIELDWISE_CORS_ORIGINS` only if your local setup differs. Do not commit `.env`; credentials are never included in source code. The backend also creates mapped tables and applies the additive history migration at startup.
+Set the output as `FIELDWISE_AUTH_SECRET` in `.env`, and set `SARVAM_API_KEY` there to enable Sarvam speech recognition and speech playback. Set `GEMINI_API_KEY` to enable photo-based soil-report extraction and the text-only structured website agent; crop prediction does not call Gemini. Crop confidence is the Random Forest model's score and does not guarantee suitability. Quote the MySQL password in double quotes if it contains `#` or spaces. Adjust host, port, or `FIELDWISE_CORS_ORIGINS` only if your local setup differs. Do not commit `.env`; credentials are never included in source code. The backend also creates mapped tables and applies additive history migrations at startup.
 
 ## Run the application
 

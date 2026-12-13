@@ -445,7 +445,10 @@ def _call_gemini_payload(
         if exc.code == 429:
             raise HTTPException(
                 status_code=503,
-                detail="The Fieldwise service is busy. Please wait briefly and retry.",
+                detail=(
+                    "Gemini is rate-limited. Please try again later; "
+                    "if this continues, check your API quota."
+                ),
             ) from exc
         raise HTTPException(status_code=502, detail="The Fieldwise service could not process the request.") from exc
     except URLError as exc:

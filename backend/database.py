@@ -43,13 +43,15 @@ _HISTORY_COLUMNS = {
     "weather_source": "VARCHAR(32)",
     "land_area": "FLOAT",
     "land_area_unit": "VARCHAR(16)",
+    "recommendation_source": "VARCHAR(16)",
+    "recommendation_note": "VARCHAR(600)",
+    "recommendation_details_json": "TEXT",
 }
 
 
 def migrate_prediction_history() -> None:
-    existing_columns = {
-        column["name"] for column in inspect(engine).get_columns("prediction_history")
-    }
+    column_definitions = inspect(engine).get_columns("prediction_history")
+    existing_columns = {column["name"] for column in column_definitions}
     with engine.begin() as connection:
         if "user_id" not in existing_columns:
             connection.execute(
@@ -58,12 +60,25 @@ def migrate_prediction_history() -> None:
             existing_columns.add("user_id")
         for column, sql_type in _HISTORY_COLUMNS.items():
             if column not in existing_columns:
+                default = (
+                    " NOT NULL DEFAULT 'ml'"
+                    if column == "recommendation_source"
+                    else " NULL"
+                )
                 connection.execute(
                     text(
                         f"ALTER TABLE prediction_history "
-                        f"ADD COLUMN {column} {sql_type} NULL"
+                        f"ADD COLUMN {column} {sql_type}{default}"
                     )
                 )
+        confidence_column = next(
+            (column for column in column_definitions if column["name"] == "confidence"),
+            None,
+        )
+        if confidence_column is not None and not confidence_column["nullable"]:
+            connection.execute(
+                text("ALTER TABLE prediction_history MODIFY confidence FLOAT NULL")
+            )
     inspector = inspect(engine)
     if "ix_prediction_history_user_id" not in {
         index["name"] for index in inspector.get_indexes("prediction_history")

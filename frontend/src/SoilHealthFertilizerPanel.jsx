@@ -74,18 +74,18 @@ export default function SoilHealthFertilizerPanel({
   }
 
   return (
-    <section className="soil-health-panel" aria-labelledby="soil-health-title">
+    <section className="soil-health-panel glow-frame" aria-labelledby="soil-health-title">
       <header className="soil-health-header">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" />FIELD CONDITION</div>
-          <h2 id="soil-health-title">Soil Health &amp; Fertilizer Recommendations</h2>
+          <h2 className="glow-heading" id="soil-health-title">Soil Health &amp; Fertilizer Recommendations</h2>
         </div>
         <span className="soil-status-badge"><Icon icon={Info} size={15} />Evidence-limited</span>
       </header>
       {analysisLoading && <p className="soil-health-loading" role="status">Preparing the soil assessment…</p>}
       {!analysisLoading && analysisError && <p className="soil-health-error" role="alert">{analysisError}</p>}
       {!analysisLoading && !analysisError && analysis && <>
-        <div className="soil-health-summary">
+        <div className="soil-health-summary glow-frame">
           <Icon icon={Info} size={19} />
           <div><b>{analysis.overall_label}</b><p>{analysis.overall_note}</p></div>
         </div>

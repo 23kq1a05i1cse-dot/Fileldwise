@@ -1193,7 +1193,7 @@ export default function FieldwiseChatbot({
   if (!isOpen) {
     return (
       <button
-        className="fieldwise-chat-toggle"
+        className="fieldwise-chat-toggle glow-button"
         type="button"
         aria-label="Open Fieldwise AI Assistant"
         onClick={() => {
@@ -1209,7 +1209,7 @@ export default function FieldwiseChatbot({
 
   return (
     <section
-      className={`fieldwise-chat-panel ${isMinimized ? "is-minimized" : ""}`}
+      className={`fieldwise-chat-panel glow-frame ${isMinimized ? "is-minimized" : ""}`}
       aria-label="Fieldwise AI Assistant"
     >
       <header className="fieldwise-chat-header">

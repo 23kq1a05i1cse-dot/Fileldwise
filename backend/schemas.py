@@ -147,13 +147,13 @@ class GeminiAgentResponse(BaseModel):
 
 
 class PredictionRequest(BaseModel):
-    N: float = Field(ge=0, le=140, allow_inf_nan=False)
-    P: float = Field(ge=5, le=145, allow_inf_nan=False)
-    K: float = Field(ge=5, le=205, allow_inf_nan=False)
-    temperature: float = Field(ge=8.825674745, le=43.67549305, allow_inf_nan=False)
-    humidity: float = Field(ge=14.25803981, le=99.98187601, allow_inf_nan=False)
-    ph: float = Field(ge=3.504752314, le=9.93509073, allow_inf_nan=False)
-    rainfall: float = Field(ge=20.21126747, le=298.5601175, allow_inf_nan=False)
+    N: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    P: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    K: float = Field(ge=0, le=1000, allow_inf_nan=False)
+    temperature: float = Field(ge=-20, le=60, allow_inf_nan=False)
+    humidity: float = Field(ge=0, le=100, allow_inf_nan=False)
+    ph: float = Field(ge=0, le=14, allow_inf_nan=False)
+    rainfall: float = Field(ge=0, le=5000, allow_inf_nan=False)
     season: str | None = Field(default=None, max_length=32)
     location_name: str | None = Field(default=None, max_length=255)
     state: str | None = Field(default=None, max_length=100)
@@ -186,7 +186,9 @@ class LandAreaUpdate(BaseModel):
 class PredictionResponse(BaseModel):
     id: int
     recommended_crop: str
-    confidence: float
+    confidence: float | None
+    recommendation_source: Literal["ml", "gemini", "uncertain"] = "ml"
+    recommendation_note: str | None = None
     rainfall: float
     season: str | None
     seasonal_suitability: str
@@ -204,32 +206,6 @@ class PredictionResponse(BaseModel):
     weather_source: str | None = None
 
 
-class CropDiscoverySource(BaseModel):
-    title: str = Field(min_length=1, max_length=160)
-    url: str = Field(min_length=1, max_length=2048)
-
-
-class CropDiscoveryRecommendation(BaseModel):
-    crop_name: str = Field(min_length=1, max_length=100)
-    reason: str = Field(min_length=1, max_length=600)
-    soil_compatibility: str = Field(min_length=1, max_length=600)
-    weather_compatibility: str = Field(min_length=1, max_length=600)
-    suitable_season: str = Field(min_length=1, max_length=200)
-    soil_requirements: str = Field(min_length=1, max_length=400)
-    water_requirements: str = Field(min_length=1, max_length=400)
-    regional_suitability: str = Field(min_length=1, max_length=400)
-    advantages: list[str] = Field(max_length=4)
-    limitations: list[str] = Field(max_length=4)
-    sources: list[CropDiscoverySource] = Field(max_length=8)
-
-
-class CropDiscoveryResponse(BaseModel):
-    status: Literal["grounded", "insufficient"]
-    note: str = Field(min_length=1, max_length=600)
-    recommendations: list[CropDiscoveryRecommendation] = Field(max_length=4)
-    sources: list[CropDiscoverySource] = Field(max_length=20)
-
-
 class HistoryItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -242,7 +218,9 @@ class HistoryItem(BaseModel):
     ph: float
     rainfall: float
     recommended_crop: str
-    confidence: float
+    confidence: float | None
+    recommendation_source: Literal["ml", "gemini", "uncertain"] = "ml"
+    recommendation_note: str | None = None
     season: str | None
     predicted_at: datetime
     location_name: str | None = None

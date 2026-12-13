@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, String, func
+from sqlalchemy import Date, DateTime, Float, ForeignKey, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .database import Base
@@ -37,7 +37,12 @@ class PredictionHistory(Base):
     ph: Mapped[float] = mapped_column(Float, nullable=False)
     rainfall: Mapped[float] = mapped_column(Float, nullable=False)
     recommended_crop: Mapped[str] = mapped_column(String(64), nullable=False)
-    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recommendation_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="ml", server_default="ml"
+    )
+    recommendation_note: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    recommendation_details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     season: Mapped[str | None] = mapped_column(String(32), nullable=True)
     location_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     state: Mapped[str | None] = mapped_column(String(100), nullable=True)

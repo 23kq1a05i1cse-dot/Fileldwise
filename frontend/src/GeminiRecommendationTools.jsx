@@ -542,7 +542,7 @@ export default function GeminiRecommendationTools({
       </div>
 
       {method === "manual" ? children : (
-        <section className="gemini-photo-panel" aria-label="Photo-based recommendation">
+        <section className="gemini-photo-panel glow-frame" aria-label="Photo-based recommendation">
           <div className="gemini-panel-heading">
             <div><b>Analyze a soil-test report</b><small>AI extracts visible values for you to review before requesting a crop recommendation.</small></div>
           </div>
@@ -732,7 +732,7 @@ export default function GeminiRecommendationTools({
             </section>
           </div>
           {photoFile && (
-            <button type="button" className="button button-dark gemini-extract-button" onClick={extractPhoto} disabled={photoProcessing}>
+            <button type="button" className="button button-dark glow-button gemini-extract-button" onClick={extractPhoto} disabled={photoProcessing}>
               {photoProcessing ? <LoaderCircle className="gemini-spinner" size={17} /> : <Sparkles size={17} />}
               {photoProcessing ? "Analyzing report…" : "Extract values with Gemini"}
             </button>

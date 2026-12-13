@@ -9,6 +9,7 @@ import {
   CloudSun,
   Database,
   Droplets,
+  FlaskConical,
   Leaf,
   LockKeyhole,
   MapPin,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { cropCatalog } from "./cropCatalog.js";
 import { getCropImageSrc } from "./cropImages.js";
+import { AnimatedNumber, ScrollReveal as Reveal } from "./Motion.jsx";
 
 function SiteIcon({ icon: Icon, size = 20 }) {
   return <Icon className="app-icon" size={size} strokeWidth={1.8} aria-hidden="true" focusable="false" />;
@@ -60,25 +62,43 @@ export function WelcomePage({ onStart }) {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: reduceMotion ? 0 : 0.8, ease: [0.22, 1, 0.36, 1] }}
       >
-        <span className="welcome-overline"><span /> YOUR FIELD. YOUR NEXT DECISION.</span>
+        <span className="welcome-overline glow-badge"><span /> YOUR FIELD. YOUR NEXT DECISION.</span>
         <motion.img
           className="welcome-logo"
-          src="/fieldwise-logo.svg"
-          alt="Fieldwise — Smart Farming. Better Tomorrow."
+          src="/fieldwise-logo.png"
+          alt=""
           initial={reduceMotion ? false : { opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ delay: reduceMotion ? 0 : 0.16, duration: reduceMotion ? 0 : 0.65 }}
         />
-        <p>Thoughtful crop recommendations, grounded in your field data.</p>
+        <h1 className="welcome-brand-name glow-heading">Fieldwise</h1>
+        <span className="welcome-brand-tagline">Smart Farming. Better Tomorrow.</span>
+        <p>Crop guidance grounded in your soil and local conditions.</p>
+        <div className="welcome-highlights" aria-label="Fieldwise at a glance">
+          <motion.article className="glow-frame glow-card" whileHover={reduceMotion ? undefined : { y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
+            <SiteIcon icon={Sprout} size={18} />
+            <b><AnimatedNumber value={cropCatalog.length} /></b>
+            <small>crop classes</small>
+          </motion.article>
+          <motion.article className="glow-frame glow-card" whileHover={reduceMotion ? undefined : { y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
+            <SiteIcon icon={FlaskConical} size={18} />
+            <b><AnimatedNumber value={7} /></b>
+            <small>field values</small>
+          </motion.article>
+          <motion.article className="glow-frame glow-card" whileHover={reduceMotion ? undefined : { y: -3 }} transition={{ duration: reduceMotion ? 0 : 0.18 }}>
+            <SiteIcon icon={CloudSun} size={18} />
+            <b>Local</b>
+            <small>field context</small>
+          </motion.article>
+        </div>
         <motion.button
-          className="welcome-start"
+          className="welcome-start glow-button"
           onClick={onStart}
           whileHover={reduceMotion ? undefined : { y: -3, boxShadow: "0 18px 34px rgba(22, 55, 37, .22)" }}
           whileTap={reduceMotion ? undefined : { scale: 0.98 }}
         >
           GET STARTED <SiteIcon icon={ArrowRight} size={19} />
         </motion.button>
-        <span className="welcome-footnote"><SiteIcon icon={Sprout} size={15} /> Built around measured soil and local context</span>
       </motion.section>
     </main>
   );
@@ -102,7 +122,7 @@ export function PublicLandingPage({ onNavigate }) {
       <div className="public-frame">
         <header className="public-nav">
           <button className="public-brand" type="button" onClick={() => window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })} aria-label="Fieldwise home">
-            <img src="/fieldwise-mark.svg" alt="" />
+            <img src="/fieldwise-logo.png" alt="" />
             <span><b>Fieldwise</b><small>Smart Farming for Smarter Agriculture</small></span>
           </button>
           <button className="public-menu-toggle" type="button" aria-label={menuOpen ? "Close navigation" : "Open navigation"} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
@@ -110,20 +130,20 @@ export function PublicLandingPage({ onNavigate }) {
           </button>
           <nav className={`public-nav-links ${menuOpen ? "is-open" : ""}`} aria-label="Main navigation">
             {navItems.map(([label, target]) => (
-              <a key={target} href={`#${target}`} onClick={closeMenu}>{label}</a>
+              <a key={target} className="glow-underline" href={`#${target}`} onClick={closeMenu}>{label}</a>
             ))}
-            <button type="button" className="public-login-link" onClick={() => { closeMenu(); onNavigate("login"); }}>Login</button>
-            <button type="button" className="public-register-link" onClick={() => { closeMenu(); onNavigate("register"); }}>Get Started</button>
+            <button type="button" className="public-login-link glow-underline" onClick={() => { closeMenu(); onNavigate("login"); }}>Login</button>
+            <button type="button" className="public-register-link glow-button" onClick={() => { closeMenu(); onNavigate("register"); }}>Get Started</button>
           </nav>
         </header>
 
         <section className="public-hero" aria-label="Fieldwise agricultural AI introduction">
           <div className="public-hero-copy">
             <div className="public-hero-eyebrow"><span /> THE FUTURE OF FARMING</div>
-            <h1>Smarter Farming<br />Better Crop Choices<br /><em>Powered by AI</em></h1>
+            <h1 className="glow-text">Smarter Farming<br />Better Crop Choices<br /><em>Powered by AI</em></h1>
           </div>
           <motion.aside
-            className="public-stat-card"
+            className="public-stat-card glow-frame glow-card"
             initial={reduceMotion ? false : { opacity: 0, y: 16, rotate: 2 }}
             animate={{ opacity: 1, y: 0, rotate: 0 }}
             transition={{ delay: reduceMotion ? 0 : 0.4, duration: reduceMotion ? 0 : 0.65 }}
@@ -134,7 +154,7 @@ export function PublicLandingPage({ onNavigate }) {
             <div className="public-stat-bottom"><span><SiteIcon icon={Check} size={15} /> Crop recommendations for your field</span><span className="public-stat-sun"><SiteIcon icon={Wheat} size={19} /></span></div>
           </motion.aside>
           <div className="public-hero-detail">
-            <p>Fieldwise combines AI-driven crop recommendations, soil parameters and seasonal information to help farmers make smarter cultivation decisions.</p>
+            <p>Crop guidance from your measured inputs, local weather and regional season.</p>
             <div className="public-hero-actions">
               <a className="public-button public-button-light" href="#features">Explore Features <SiteIcon icon={ArrowDown} size={16} /></a>
               <button className="public-button public-button-outline" type="button" onClick={() => onNavigate("register")}>Get Started <SiteIcon icon={ArrowRight} size={16} /></button>
@@ -146,87 +166,86 @@ export function PublicLandingPage({ onNavigate }) {
       </div>
 
       <div className="public-content">
-        <section className="public-section public-about-section" id="about">
+        <Reveal as="section" className="public-section public-about-section" id="about">
           <div className="public-section-heading">
             <span className="public-eyebrow">ABOUT FIELDWISE</span>
-            <h2>Clearer decisions<br /><em>start with your field.</em></h2>
+            <h2 className="glow-heading">Clearer decisions<br /><em>start with your field.</em></h2>
           </div>
           <div className="public-about-copy">
-            <p>Fieldwise brings measured soil values, local weather context and regional season information into one practical crop recommendation workflow.</p>
-            <p>Fieldwise analyzes seven measured soil and climate values to suggest a crop. It never fills in missing measurements or promises a yield.</p>
+            <p>Connect measured soil, local weather and regional season context in one crop workflow. Missing values are never guessed.</p>
             <button className="public-inline-link" type="button" onClick={() => onNavigate("register")}>Explore your workspace <SiteIcon icon={ArrowRight} size={16} /></button>
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-feature-section" id="features">
+        <Reveal as="section" className="public-section public-feature-section" id="features">
           <div className="public-section-title">
             <span className="public-eyebrow">FIELDWISE, AT A GLANCE</span>
-            <h2>Tools for a more<br /><em>informed next step.</em></h2>
+            <h2 className="glow-heading">Tools for a more<br /><em>informed next step.</em></h2>
           </div>
           <div className="public-feature-grid">
-            <PublicFeature icon={MapPin} number="01" title="Local context" text="Use browser location or search a place, then view weather and a configurable regional season." />
-            <PublicFeature icon={Sprout} number="02" title="Measured soil" text="Enter N, P, K and pH from your own soil report. Missing values are never guessed." />
-            <PublicFeature icon={BrainCircuit} number="03" title="Crop recommendation" text="Get a crop suggestion based on your measured soil and environmental conditions." />
+            <PublicFeature icon={MapPin} number="01" title="Local context" text="Find local weather and regional season information." delay={0.04} />
+            <PublicFeature icon={Sprout} number="02" title="Measured soil" text="Use values from your soil report; missing data stays blank." delay={0.09} />
+            <PublicFeature icon={BrainCircuit} number="03" title="Crop recommendation" text="Review a crop suggestion based on your field inputs." delay={0.14} />
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-process-section" id="how-it-works">
+        <Reveal as="section" className="public-section public-process-section" id="how-it-works">
           <div className="public-section-title">
             <span className="public-eyebrow">HOW FIELDWISE WORKS</span>
-            <h2>Three steps.<br /><em>One grounded recommendation.</em></h2>
+            <h2 className="glow-heading">Three steps.<br /><em>One grounded recommendation.</em></h2>
           </div>
           <div className="public-process-grid">
-            <ProcessStep number="01" title="Set your location" text="Detect your position or search your town to load weather and regional season context." />
-            <ProcessStep number="02" title="Add field measurements" text="Enter seven soil and climate values, using your Soil Health Card for N, P, K and pH." />
-            <ProcessStep number="03" title="Review your result" text="See the suggested crop, confidence indicator and saved field details in your history." />
+            <ProcessStep number="01" title="Set your location" text="Find weather and regional season context." delay={0.04} />
+            <ProcessStep number="02" title="Add field measurements" text="Enter seven soil and climate values." delay={0.09} />
+            <ProcessStep number="03" title="Review your result" text="See the crop suggestion and confidence score." delay={0.14} />
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-crop-section" id="crop-library">
+        <Reveal as="section" className="public-section public-crop-section" id="crop-library">
           <div className="public-section-title public-crop-title">
-            <div><span className="public-eyebrow">CROPS IN AGRICULTURE</span><h2>Explore the<br /><em>Fieldwise crop library.</em></h2></div>
-            <p>Browse supported crop recommendations. Growing seasons vary by region.</p>
+            <div><span className="public-eyebrow">CROPS IN AGRICULTURE</span><h2 className="glow-heading">Explore the<br /><em>Fieldwise crop library.</em></h2></div>
+            <p>{cropCatalog.length} supported crop classes. Seasons vary by region.</p>
           </div>
           <div className="public-crop-grid">
-            {cropCatalog.map((crop) => (
-              <article className="public-crop-card" key={crop.id}>
+            {cropCatalog.map((crop, index) => (
+              <Reveal as="article" className="public-crop-card" delay={(index % 4) * 0.035} hoverLift key={crop.id}>
                 <div className="public-crop-image">
                   <img src={getCropImageSrc(crop.id)} alt={`${crop.name} crop illustration`} loading="lazy" />
                 </div>
                 <div className="public-crop-copy"><span>{crop.type}</span><h3>{crop.name}</h3><p>{crop.description}</p></div>
-              </article>
+              </Reveal>
             ))}
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-context-section" id="soil-weather">
+        <Reveal as="section" className="public-section public-context-section" id="soil-weather">
           <div className="public-context-intro">
             <span className="public-eyebrow">SOIL + WEATHER CONTEXT</span>
-            <h2>Measured inputs.<br /><em>Clear boundaries.</em></h2>
-            <p>Current weather is shown separately from the rainfall value entered for a recommendation.</p>
+            <h2 className="glow-heading">Measured inputs.<br /><em>Clear boundaries.</em></h2>
+            <p>Live weather stays separate from your measured rainfall input.</p>
           </div>
           <div className="public-context-grid">
-            <ContextCard icon={Droplets} title="Soil nutrients" text="N, P and K come from farmer-entered measurements, such as a Soil Health Card." />
-            <ContextCard icon={Thermometer} title="Soil pH" text="Enter measured pH; Fieldwise does not fill missing soil values." />
-            <ContextCard icon={CloudSun} title="Local weather" text="Open-Meteo provides current temperature and humidity plus separate daily forecast rainfall." />
-            <ContextCard icon={Wheat} title="Regional season" text="Kharif, Rabi and Zaid calendars are configurable by region and can be changed." />
+            <ContextCard icon={Droplets} title="Soil nutrients" text="Enter N, P and K from your soil report." delay={0.04} />
+            <ContextCard icon={Thermometer} title="Soil pH" text="Use a measured value; missing data stays blank." delay={0.08} />
+            <ContextCard icon={CloudSun} title="Local weather" text="View current conditions and daily forecast rainfall." delay={0.12} />
+            <ContextCard icon={Wheat} title="Regional season" text="Review editable Kharif, Rabi and Zaid context." delay={0.16} />
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-model-band" id="model">
+        <Reveal as="section" className="public-model-band" id="model">
           <span className="public-model-icon"><SiteIcon icon={BrainCircuit} size={27} /></span>
-          <div><span className="public-eyebrow">FIELDWISE RECOMMENDATIONS</span><h2>A clearer next step for your field</h2><p>Use measured soil and climate values to explore a crop suggestion. Fieldwise does not estimate yield or guarantee an outcome.</p></div>
+          <div><span className="public-eyebrow">FIELDWISE RECOMMENDATIONS</span><h2>A clearer next step for your field</h2><p>Explore a crop suggestion from measured inputs. No yield estimates or guarantees.</p></div>
           <button type="button" className="public-model-button" onClick={() => onNavigate("register")}>Try Fieldwise <SiteIcon icon={ArrowRight} size={17} /></button>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-analytics-section" id="analytics">
+        <Reveal as="section" className="public-section public-analytics-section" id="analytics">
           <div className="public-analytics-copy">
             <span className="public-eyebrow">YOUR FIELDWISE ANALYTICS</span>
-            <h2>Visualize your<br /><em>saved history.</em></h2>
-            <p>Crop mix, recommendation activity and field-input comparisons use your own saved prediction records. Charts appear as your history grows—no sample records or invented trends.</p>
+            <h2 className="glow-heading">Visualize your<br /><em>saved history.</em></h2>
+            <p>Explore crop mix, activity and input comparisons from your saved records—never sample data.</p>
             <button className="public-inline-link" type="button" onClick={() => onNavigate("login")}>Sign in to your analytics <SiteIcon icon={ArrowRight} size={16} /></button>
           </div>
-          <div className="public-chart-preview" aria-label="Saved-record analytics appear after you save recommendations">
+          <div className="public-chart-preview glow-frame" aria-label="Saved-record analytics appear after you save recommendations">
             <div className="public-chart-top"><span><SiteIcon icon={BarChart3} size={18} /> RECORD-BASED ANALYTICS</span></div>
             <div className="public-chart-empty">
               <SiteIcon icon={Database} size={22} />
@@ -234,40 +253,40 @@ export function PublicLandingPage({ onNavigate }) {
               <span>Make a prediction to start your analytics.</span>
             </div>
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-section public-benefits-section" id="benefits">
-          <div className="public-section-title"><span className="public-eyebrow">DESIGNED FOR FARMERS</span><h2>Useful context.<br /><em>No invented certainty.</em></h2></div>
+        <Reveal as="section" className="public-section public-benefits-section" id="benefits">
+          <div className="public-section-title"><span className="public-eyebrow">DESIGNED FOR FARMERS</span><h2 className="glow-heading">Useful context.<br /><em>No invented certainty.</em></h2></div>
           <div className="public-benefits-list">
             {["Use your measured soil values", "Keep forecast rainfall separate", "Review the recommendation confidence", "Return to your own prediction history"].map((item) => <span key={item}><SiteIcon icon={Check} size={17} />{item}</span>)}
           </div>
-        </section>
+        </Reveal>
 
-        <section className="public-contact-section" id="contact">
-          <div><span className="public-eyebrow">CONTACT FIELDWISE</span><h2>Need a hand with your<br /><em>next step?</em></h2></div>
-          <div><p>For account or application support, contact your Fieldwise project administrator.</p><button className="public-button public-button-light" type="button" onClick={() => onNavigate("register")}>Create your account <SiteIcon icon={ArrowRight} size={16} /></button></div>
-        </section>
+        <Reveal as="section" className="public-contact-section" id="contact">
+          <div><span className="public-eyebrow">CONTACT FIELDWISE</span><h2 className="glow-heading">Need a hand with your<br /><em>next step?</em></h2></div>
+          <div><p>Contact your project administrator for support.</p><button className="public-button public-button-light" type="button" onClick={() => onNavigate("register")}>Create your account <SiteIcon icon={ArrowRight} size={16} /></button></div>
+        </Reveal>
       </div>
 
-      <footer className="public-footer">
-        <button className="public-footer-brand" type="button" onClick={() => window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })}><img src="/fieldwise-mark.svg" alt="" /><span>Fieldwise<small>Smart Farming. Better Tomorrow.</small></span></button>
+      <Reveal as="footer" className="public-footer">
+        <button className="public-footer-brand" type="button" aria-label="Fieldwise home" onClick={() => window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" })}><img src="/fieldwise-logo.png" alt="" /><span>Fieldwise<small>Smart Farming. Better Tomorrow.</small></span></button>
         <span>Crop recommendations are decision support, not a guarantee of suitability or yield.</span>
         <span>Hero photograph © Paddy Pohlod / Unsplash.</span>
-      </footer>
+      </Reveal>
     </main>
   );
 }
 
-function PublicFeature({ icon, number, title, text }) {
-  return <article className="public-feature-card"><span className="public-feature-icon"><SiteIcon icon={icon} size={22} /></span><small>{number}</small><h3>{title}</h3><p>{text}</p></article>;
+function PublicFeature({ icon, number, title, text, delay = 0 }) {
+  return <Reveal as="article" delay={delay} hoverLift className="public-feature-card glow-frame"><span className="public-feature-icon"><SiteIcon icon={icon} size={22} /></span><small>{number}</small><h3>{title}</h3><p>{text}</p></Reveal>;
 }
 
-function ProcessStep({ number, title, text }) {
-  return <article className="public-process-step"><span>{number}</span><div><h3>{title}</h3><p>{text}</p></div></article>;
+function ProcessStep({ number, title, text, delay = 0 }) {
+  return <Reveal as="article" delay={delay} hoverLift className="public-process-step"><span>{number}</span><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
 }
 
-function ContextCard({ icon, title, text }) {
-  return <article className="public-context-card"><SiteIcon icon={icon} size={20} /><div><h3>{title}</h3><p>{text}</p></div></article>;
+function ContextCard({ icon, title, text, delay = 0 }) {
+  return <Reveal as="article" delay={delay} hoverLift className="public-context-card"><SiteIcon icon={icon} size={20} /><div><h3>{title}</h3><p>{text}</p></div></Reveal>;
 }
 
 export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
@@ -286,19 +305,19 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
       <div className="auth-photo-panel">
         <img className="auth-photo" src="/assets/fieldwise-hero.jpg" alt="" />
         <div className="auth-photo-overlay" />
-        <button className="auth-logo" type="button" onClick={() => onNavigate("landing")}><img src="/fieldwise-logo.svg" alt="Fieldwise — Smart Farming. Better Tomorrow." /></button>
+        <button className="auth-logo" type="button" onClick={() => onNavigate("landing")} aria-label="Fieldwise home"><img src="/fieldwise-logo.png" alt="" /><span><b>Fieldwise</b><small>Smart Farming. Better Tomorrow.</small></span></button>
         <div className="auth-photo-caption"><span className="public-eyebrow">YOUR FIELD. YOUR NEXT DECISION.</span><h2>Smarter choices<br />start with what<br /><em>you measure.</em></h2></div>
         <span className="auth-photo-credit">Photo by Paddy Pohlod / Unsplash</span>
       </div>
       <motion.section
-        className="auth-form-panel"
+        className="auth-form-panel glow-frame glow-card"
         initial={reduceMotion ? false : { opacity: 0, x: 14 }}
         animate={{ opacity: 1, x: 0 }}
         transition={{ duration: reduceMotion ? 0 : 0.45 }}
       >
         <button className="auth-back-link" type="button" onClick={() => onNavigate("landing")}><SiteIcon icon={ArrowRight} size={15} /> Back to Fieldwise</button>
         <span className="public-eyebrow">{isRegister ? "START YOUR FIELDWISE ACCOUNT" : "WELCOME BACK"}</span>
-        <h1>{isRegister ? "Create your account." : "Sign in to Fieldwise."}</h1>
+        <h1 className="glow-heading">{isRegister ? "Create your account." : "Sign in to Fieldwise."}</h1>
         <p className="auth-intro">{isRegister ? "Your saved recommendations stay private to your account." : "Continue to your recommendations and saved field history."}</p>
         {error && <div className="auth-error" role="alert">{error}</div>}
         <form className="auth-form" onSubmit={submit}>
@@ -307,7 +326,7 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
           <label htmlFor="auth-password">Password</label>
           <input id="auth-password" type="password" autoComplete={isRegister ? "new-password" : "current-password"} required minLength={isRegister ? 10 : 1} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
           {isRegister && <small className="auth-password-note">Use at least 10 characters.</small>}
-          <button className="auth-submit" type="submit" disabled={loading}>{loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"} <SiteIcon icon={LockKeyhole} size={17} /></button>
+          <button className="auth-submit glow-button" type="submit" disabled={loading}>{loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"} <SiteIcon icon={LockKeyhole} size={17} /></button>
         </form>
         <p className="auth-switch">{isRegister ? "Already have an account?" : "New to Fieldwise?"} <button type="button" onClick={() => onNavigate(isRegister ? "login" : "register")}>{isRegister ? "Sign in" : "Create an account"}</button></p>
         <p className="auth-public-note">The public crop library is available without signing in.</p>

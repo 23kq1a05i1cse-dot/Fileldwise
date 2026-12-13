@@ -129,7 +129,8 @@ class GeminiExtractionTests(unittest.TestCase):
                 _call_gemini("test-key", [], "test prompt")
 
         self.assertEqual(raised.exception.status_code, 503)
-        self.assertIn("busy", str(raised.exception.detail))
+        self.assertIn("rate-limited", str(raised.exception.detail))
+        self.assertIn("API quota", str(raised.exception.detail))
 
     def test_report_missing_climate_values_remain_null(self):
         payload = {
