@@ -51,9 +51,13 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def create_session_token(user_id: int, expires_at: int | None = None) -> str:
+def create_session_token(
+    user_id: int,
+    expires_at: int | None = None,
+    session_version: int = 0,
+) -> str:
     expiry = expires_at or int(time.time()) + SESSION_MAX_AGE
-    payload = f"{user_id}.{expiry}".encode("ascii")
+    payload = f"{user_id}.{expiry}.{session_version}".encode("ascii")
     encoded_payload = base64.urlsafe_b64encode(payload).rstrip(b"=")
     signature = hmac.new(
         _SESSION_SECRET.encode("utf-8"), encoded_payload, hashlib.sha256
@@ -62,7 +66,9 @@ def create_session_token(user_id: int, expires_at: int | None = None) -> str:
     return f"{encoded_payload.decode('ascii')}.{encoded_signature.decode('ascii')}"
 
 
-def user_id_from_session(token: str | None, now: int | None = None) -> int | None:
+def session_claims_from_token(
+    token: str | None, now: int | None = None
+) -> tuple[int, int] | None:
     if not token:
         return None
     try:
@@ -80,21 +86,48 @@ def user_id_from_session(token: str | None, now: int | None = None) -> int | Non
         payload = base64.urlsafe_b64decode(
             encoded_payload + "=" * (-len(encoded_payload) % 4)
         ).decode("ascii")
-        user_id, expiry = payload.split(".", 1)
+        claims = payload.split(".")
+        if len(claims) == 2:
+            user_id, expiry = claims
+            session_version = 0
+        elif len(claims) == 3:
+            user_id, expiry, version = claims
+            session_version = int(version)
+        else:
+            return None
         parsed_user_id = int(user_id)
         current_time = int(time.time()) if now is None else now
-        if parsed_user_id < 1 or int(expiry) <= current_time:
+        if (
+            parsed_user_id < 1
+            or session_version < 0
+            or int(expiry) <= current_time
+        ):
             return None
-        return parsed_user_id
+        return parsed_user_id, session_version
     except (ValueError, UnicodeDecodeError):
         return None
+
+
+def user_id_from_session(token: str | None, now: int | None = None) -> int | None:
+    claims = session_claims_from_token(token, now)
+    return claims[0] if claims is not None else None
 
 
 def get_current_user(
     request: Request, db: Session = Depends(get_db)
 ) -> User:
-    user_id = user_id_from_session(request.cookies.get(SESSION_COOKIE))
-    user = db.get(User, user_id) if user_id is not None else None
+    claims = session_claims_from_token(request.cookies.get(SESSION_COOKIE))
+    user = db.get(User, claims[0]) if claims is not None else None
     if user is None:
         raise HTTPException(status_code=401, detail="Sign in to continue.")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account is inactive.")
+    if claims[1] != user.session_version:
+        raise HTTPException(status_code=401, detail="Session expired. Sign in again.")
+    return user
+
+
+def get_current_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role != "ADMIN":
+        raise HTTPException(status_code=403, detail="Admin access is required.")
     return user

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { forwardRef, useEffect } from "react";
 import {
   animate,
   motion,
@@ -7,12 +7,16 @@ import {
   useTransform,
 } from "framer-motion";
 
-export function ScrollReveal({ as = "div", children, delay = 0, hoverLift = false, className = "", ...props }) {
+export const ScrollReveal = forwardRef(function ScrollReveal(
+  { as = "div", children, delay = 0, hoverLift = false, className = "", ...props },
+  ref
+) {
   const reduceMotion = useReducedMotion();
   const Element = motion[as];
   return (
     <Element
       {...props}
+      ref={ref}
       className={className}
       initial={reduceMotion ? false : { opacity: 0, y: 18 }}
       whileInView={{ opacity: 1, y: 0 }}
@@ -27,7 +31,7 @@ export function ScrollReveal({ as = "div", children, delay = 0, hoverLift = fals
       {children}
     </Element>
   );
-}
+});
 
 export function PageEntrance({ children, className = "" }) {
   const reduceMotion = useReducedMotion();

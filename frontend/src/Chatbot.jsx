@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bot,
   Leaf,
   Mic,
   Minus,
   RotateCcw,
   Send,
+  Sprout,
   Square,
   Volume2,
   VolumeX,
@@ -13,8 +13,17 @@ import {
 } from "lucide-react";
 import "./chatbot.css";
 import { API_BASE_URL } from "./api.js";
+import {
+  disconnectAudioProcessor,
+  invalidateVoiceSession,
+} from "./audioProcessor.js";
 import { getChatStorageKeys, LEGACY_CHAT_STORAGE_KEYS } from "./chatStorage.js";
-import { getDirectVoiceReply, parseVoiceCommand } from "./voiceCommands.js";
+import {
+  detectVoiceLanguage,
+  getDirectVoiceReply,
+  getSpeechLanguage,
+  parseVoiceCommand,
+} from "./voiceCommands.js";
 
 const VOICE_LANGUAGES = [
   ["auto", "Auto detect"],
@@ -42,19 +51,6 @@ const VOICE_LANGUAGES = [
   ["doi-IN", "Dogri"],
   ["as-IN", "Assamese"],
 ];
-const SARVAM_TTS_CODES = new Set([
-  "bn-IN",
-  "en-IN",
-  "gu-IN",
-  "hi-IN",
-  "kn-IN",
-  "ml-IN",
-  "mr-IN",
-  "od-IN",
-  "pa-IN",
-  "ta-IN",
-  "te-IN",
-]);
 const SARVAM_PCM_WORKLET_URL = new URL("./sarvamPcmProcessor.js", import.meta.url);
 
 const SUGGESTED_QUESTIONS = [
@@ -134,53 +130,7 @@ function getRealtimeSocketUrl(languageCode) {
   return url.toString();
 }
 
-function getSpeechLanguage(language, text, preferredLanguage = "auto") {
-  const rawLanguage = String(language ?? "").toLowerCase();
-  const aliases = {
-    english: "en",
-    telugu: "te",
-    hindi: "hi",
-    tamil: "ta",
-    kannada: "kn",
-    malayalam: "ml",
-    bengali: "bn",
-    marathi: "mr",
-  };
-  const languageCode = aliases[rawLanguage] || rawLanguage.split(/[-_]/)[0];
-  if (languageCode === "unknown") return getSpeechLanguage(null, text, preferredLanguage);
-  const normalizedCode = languageCode === "or" ? "od" : languageCode;
-  const normalizedLanguage = normalizedCode
-    ? `${normalizedCode}-IN`
-    : null;
-  if (SARVAM_TTS_CODES.has(normalizedLanguage)) return normalizedLanguage;
-  if (languageCode && languageCode !== "auto") return null;
-
-  if (/[\u0c00-\u0c7f]/u.test(text)) return "te-IN";
-  if (/[\u0b80-\u0bff]/u.test(text)) return "ta-IN";
-  if (/[\u0c80-\u0cff]/u.test(text)) return "kn-IN";
-  if (/[\u0d00-\u0d7f]/u.test(text)) return "ml-IN";
-  if (/[\u0980-\u09ff]/u.test(text)) return "bn-IN";
-  if (/[\u0a80-\u0aff]/u.test(text)) return "gu-IN";
-  if (/[\u0a00-\u0a7f]/u.test(text)) return "pa-IN";
-  if (/[\u0b00-\u0b7f]/u.test(text)) return "od-IN";
-  if (/[\u0900-\u097f]/u.test(text)) {
-    return preferredLanguage === "mr-IN" ? "mr-IN" : "hi-IN";
-  }
-  if (preferredLanguage !== "auto") {
-    return SARVAM_TTS_CODES.has(preferredLanguage)
-      ? preferredLanguage
-      : null;
-  }
-  return "en-IN";
-}
-
-export default function FieldwiseChatbot({
-  currentPage = "landing",
-  authenticated = false,
-  authChecking = false,
-  currentUserId = null,
-  onAgentAction,
-}) {
+export default function FieldwiseChatbot({ currentUserId = null, onAgentAction }) {
   const storageKeys = getChatStorageKeys(currentUserId);
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -242,7 +192,7 @@ export default function FieldwiseChatbot({
 
   useEffect(() => {
     return () => {
-      voiceSessionIdRef.current += 1;
+      invalidateVoiceSession(voiceSessionIdRef);
       voiceAbortControllerRef.current?.abort();
       speechAbortControllerRef.current?.abort();
       speechAudioRef.current?.pause();
@@ -250,7 +200,8 @@ export default function FieldwiseChatbot({
         URL.revokeObjectURL(speechObjectUrlRef.current);
       }
       sarvamSocketRef.current?.close(1000, "Assistant unmounted");
-      audioProcessorRef.current?.disconnect();
+      disconnectAudioProcessor(audioProcessorRef.current);
+      audioProcessorRef.current = null;
       audioSourceRef.current?.disconnect();
       streamRef.current?.getTracks().forEach((track) => track.stop());
       clearInterval(recordingTimerRef.current);
@@ -318,16 +269,6 @@ export default function FieldwiseChatbot({
     } finally {
       setIsTyping(false);
     }
-  }
-
-  function recentVoiceHistory() {
-    return messages
-      .filter((message) => message.role === "user" || message.role === "assistant")
-      .slice(-4)
-      .map((message) => ({
-        role: message.role,
-        content: message.text.slice(0, 200),
-      }));
   }
 
   function stopSpeaking() {
@@ -562,39 +503,14 @@ export default function FieldwiseChatbot({
     void speakSarvamMessage(message);
   }
 
-  function looksLikeAgentActionRequest(transcript) {
-    const actionVerb =
-      /\b(open|show|go to|navigate|take me|fill|enter|submit|predict|run)\b/i.test(transcript) ||
-      /(తెరవు|తెరవండి|చూపించు|వెళ్ళు|నమోదు చేయి|నింపు)/u.test(transcript) ||
-      /(खोलो|खोलिए|दिखाओ|ले चलो|भरें|दर्ज करें|चलाओ)/u.test(transcript);
-    const websiteTarget =
-      /\b(dashboard|history|analytics|crop library|recommendation form|new recommendation|page)\b/i.test(transcript) ||
-      /(డ్యాష్‌బోర్డ్|డాష్‌బోర్డ్|చరిత్ర|పేజీ|पेज|डैशबोर्ड|इतिहास)/u.test(transcript);
-    const formCommand = /\b(fill|enter|submit|predict|run)\b/i.test(transcript);
-    return formCommand || (actionVerb && websiteTarget);
-  }
-
-  function isAgricultureIntelligenceRequest(transcript) {
-    return [
-      /\b(crop|soil|fertili[sz]er|nutrient|irrigat|pest|disease|yield|plant|harvest|seed|cultivat|growing season|weather|rainfall|recommendation)\b/i,
-      /(పంట|నేల|ఎరువు|పోషక|నీటిపారుదల|తెగులు|వ్యాధి|దిగుబడి|విత్తన|వాతావరణం|వర్షపాతం)/u,
-      /(फसल|मिट्टी|उर्वरक|खाद|पोषक|सिंचाई|कीट|रोग|उपज|बीज|मौसम|वर्षा)/u,
-      /(பயிர்|மண்|உரம்|ஊட்டச்சத்து|நீர்ப்பாசனம்|பூச்சி|நோய்|விளைச்சல்|விதை|வானிலை|மழை)/u,
-      /(ಬೆಳೆ|ಮಣ್ಣು|ಗೊಬ್ಬರ|ಪೋಷಕಾಂಶ|ನೀರಾವರಿ|ಕೀಟ|ರೋಗ|ಇಳುವರಿ|ಬೀಜ|ಹವಾಮಾನ|ಮಳೆ)/u,
-      /(വിള|മണ്ണ്|വളം|പോഷകം|ജലസേചനം|കീടം|രോഗം|വിളവ്|വിത്ത്|കാലാവസ്ഥ|മഴ)/u,
-      /(ফসল|মাটি|সার|পুষ্টি|সেচ|পোকা|রোগ|ফলন|বীজ|আবহাওয়া|বৃষ্টি)/u,
-      /(पीक|माती|खत|पोषक|सिंचन|कीड|रोग|उत्पन्न|बियाणे|हवामान|पाऊस)/u,
-    ].some((pattern) => pattern.test(transcript));
-  }
-
-  async function requestVoiceAgent(endpoint, body, controller) {
+  async function requestSarvamChat(body, controller) {
     let timedOut = false;
     const timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, 30000);
     try {
-      const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      const response = await fetch(`${API_BASE_URL}/chat`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -603,13 +519,10 @@ export default function FieldwiseChatbot({
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(data.detail || "The voice agent is unavailable.");
+        throw new Error(data.detail || "The chat assistant is unavailable.");
       }
-      if (
-        typeof data.answer !== "string" ||
-        (endpoint !== "/chat" && typeof data.action !== "string")
-      ) {
-        throw new Error("The voice agent returned an incomplete response. Please try again.");
+      if (typeof data.answer !== "string") {
+        throw new Error("The chat assistant returned an incomplete response. Please try again.");
       }
       return data;
     } catch (error) {
@@ -624,81 +537,13 @@ export default function FieldwiseChatbot({
     }
   }
 
-  async function applyAgentResponse(
-    data,
-    transcript,
-    sessionId,
-    controller,
-    directAction = null,
-    includeUserMessage = false,
-    languageCode = null
-  ) {
-    if (sessionId !== voiceSessionIdRef.current || controller.signal.aborted) return;
-    const actionData = directAction || data;
-    const completeValues =
-      actionData.values &&
-      ["N", "P", "K", "temperature", "humidity", "ph", "rainfall"].every(
-        (key) => actionData.values[key] !== null && actionData.values[key] !== undefined
-      );
-    const confirmationRequired =
-      [
-        "fill_recommendation_form",
-        "validate_crop_parameters",
-        "request_user_confirmation",
-        "submit_crop_prediction",
-      ].includes(actionData.action) && completeValues;
-    const actionResult = onAgentAction
-      ? await onAgentAction({
-          ...actionData,
-          signal: controller.signal,
-          action:
-            actionData.action === "submit_crop_prediction"
-              ? "request_user_confirmation"
-              : actionData.action,
-        })
-      : { ok: true };
-    if (sessionId !== voiceSessionIdRef.current || controller.signal.aborted) return;
-
-    if (data.conversation_id) setConversationId(data.conversation_id);
-    const reply = directAction
-      ? getDirectVoiceReply(directAction.action, actionResult, transcript)
-      : actionResult?.ok === false
-        ? actionResult.message
-        : data.answer;
-    const responseMessage = {
-      id: `agent-${Date.now()}`,
-      role: "assistant",
-      text: reply,
-      language: getSpeechLanguage(data.language || languageCode, reply),
-      values: actionData.values,
-      missing_parameters:
-        actionResult?.missing_parameters ?? actionData.missing_parameters,
-      requires_confirmation:
-        confirmationRequired && actionResult?.ok !== false,
-      timestamp: Date.now(),
-    };
-    setMessages((current) => [
-      ...current,
-      ...(includeUserMessage
-        ? [{
-            id: `voice-${Date.now()}`,
-            role: "user",
-            text: transcript,
-            timestamp: Date.now(),
-          }]
-        : []),
-      responseMessage,
-    ]);
-    void speakSarvamMessage(responseMessage);
-  }
-
   async function finishVoiceRequest(sessionId, request, languageCode = null) {
     const controller = new AbortController();
     voiceAbortControllerRef.current = controller;
     setIsProcessingVoice(true);
     setIsTyping(true);
     try {
-      const { transcript, endpoint, body, directAction } = request;
+      const { transcript, body, directAction } = request;
       if (directAction) {
         const result = onAgentAction
           ? await onAgentAction({ ...directAction, signal: controller.signal })
@@ -714,8 +559,13 @@ export default function FieldwiseChatbot({
         const responseMessage = {
           id: `agent-${Date.now()}`,
           role: "assistant",
-          text: getDirectVoiceReply(directAction.action, result, transcript),
-          language: getSpeechLanguage(languageCode, transcript),
+          text: getDirectVoiceReply(
+            directAction.action,
+            result,
+            transcript,
+            languageCode === "auto" ? voiceLanguage : languageCode
+          ),
+          language: getSpeechLanguage(languageCode, transcript, voiceLanguage),
           values: directAction.values,
           missing_parameters: result?.missing_parameters,
           requires_confirmation:
@@ -730,45 +580,20 @@ export default function FieldwiseChatbot({
         ]);
         void speakSarvamMessage(responseMessage);
       } else {
-        const data = await requestVoiceAgent(endpoint, body, controller);
-        if (endpoint === "/chat") {
-          if (sessionId !== voiceSessionIdRef.current || controller.signal.aborted) return;
-          if (data.conversation_id) setConversationId(data.conversation_id);
-          const responseMessage = {
-            id: `agent-${Date.now()}`,
-            role: "assistant",
-            text: data.answer,
-            language: getSpeechLanguage(languageCode, data.answer),
-            timestamp: Date.now(),
-          };
-          setMessages((current) => [
-            ...current,
-            ...(request.includeUserMessage
-              ? [{
-                  id: `voice-${Date.now()}`,
-                  role: "user",
-                  text: transcript,
-                  timestamp: Date.now(),
-                }]
-              : []),
-            responseMessage,
-          ]);
-          void speakSarvamMessage(responseMessage);
-          return;
-        }
-        const recognizedTranscript = String(data.transcript || transcript || "").trim();
-        if (!recognizedTranscript) {
-          throw new Error("No speech was recognized. Please try again.");
-        }
-        await applyAgentResponse(
-          data,
-          recognizedTranscript,
-          sessionId,
-          controller,
-          null,
-          Boolean(request.includeUserMessage),
-          languageCode
-        );
+        const data = await requestSarvamChat(body, controller);
+        if (sessionId !== voiceSessionIdRef.current || controller.signal.aborted) return;
+        if (data.conversation_id) setConversationId(data.conversation_id);
+        const responseMessage = {
+          id: `agent-${Date.now()}`,
+          role: "assistant",
+          text: data.answer,
+          language:
+            getSpeechLanguage(languageCode, transcript, voiceLanguage) ??
+            getSpeechLanguage(languageCode, data.answer, voiceLanguage),
+          timestamp: Date.now(),
+        };
+        setMessages((current) => [...current, responseMessage]);
+        void speakSarvamMessage(responseMessage);
       }
     } catch (error) {
       if (
@@ -822,28 +647,12 @@ export default function FieldwiseChatbot({
       );
       return;
     }
-    const needsActionAgent =
-      looksLikeAgentActionRequest(text) ||
-      isAgricultureIntelligenceRequest(text);
     await finishVoiceRequest(
       sessionId,
-      needsActionAgent
-        ? {
-            transcript: text,
-            endpoint: "/gemini/agent",
-            body: {
-              message: text,
-              conversation_id: conversationId,
-              history: recentVoiceHistory(),
-              current_page: currentPage,
-              authenticated,
-            },
-          }
-        : {
-            transcript: text,
-            endpoint: "/chat",
-            body: { message: text, conversation_id: conversationId },
-          },
+      {
+        transcript: text,
+        body: { message: text, conversation_id: conversationId },
+      },
       languageCode
     );
   }
@@ -891,12 +700,8 @@ export default function FieldwiseChatbot({
       socket.close(1000, "Voice turn complete");
     }
     sarvamSocketRef.current = null;
-    if (audioProcessorRef.current) {
-      audioProcessorRef.current.port.onmessage = null;
-      audioProcessorRef.current.disconnect();
-      audioProcessorRef.current.port.close();
-      audioProcessorRef.current = null;
-    }
+    disconnectAudioProcessor(audioProcessorRef.current);
+    audioProcessorRef.current = null;
     audioSourceRef.current?.disconnect();
     audioSourceRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -943,7 +748,9 @@ export default function FieldwiseChatbot({
       return;
     }
     if (message.event === "error") {
+      if (finalTranscriptHandledRef.current) return;
       finalTranscriptHandledRef.current = true;
+      invalidateVoiceSession(voiceSessionIdRef, sessionId);
       stopAudioCapture(false);
       voiceBusyRef.current = false;
       setIsRecording(false);
@@ -1011,7 +818,7 @@ export default function FieldwiseChatbot({
   function cancelVoiceSession() {
     const hadVoiceSession = voiceBusyRef.current;
     stopSpeaking();
-    voiceSessionIdRef.current += 1;
+    invalidateVoiceSession(voiceSessionIdRef);
     voiceBusyRef.current = false;
     voiceAbortControllerRef.current?.abort();
     voiceAbortControllerRef.current = null;
@@ -1051,6 +858,10 @@ export default function FieldwiseChatbot({
       audioContext = new AudioContextConstructor();
       audioContextRef.current = audioContext;
       await audioContext.resume();
+      if (sessionId !== voiceSessionIdRef.current) return;
+      if (audioContext.state === "closed") {
+        throw new Error("Audio capture was closed before recording started.");
+      }
       const [stream, socket] = await Promise.all([
         navigator.mediaDevices
           .getUserMedia({
@@ -1077,6 +888,9 @@ export default function FieldwiseChatbot({
         socket.close(1000, "Voice command cancelled");
         return;
       }
+      if (audioContext.state === "closed") {
+        throw new Error("Audio capture was closed before recording started.");
+      }
       streamRef.current = stream;
       const source = audioContext.createMediaStreamSource(stream);
       audioSourceRef.current = source;
@@ -1085,6 +899,10 @@ export default function FieldwiseChatbot({
       if (audioContext.audioWorklet && typeof AudioWorkletNode !== "undefined") {
         try {
           await audioContext.audioWorklet.addModule(SARVAM_PCM_WORKLET_URL);
+          if (sessionId !== voiceSessionIdRef.current) return;
+          if (audioContext.state === "closed") {
+            throw new Error("Audio capture was closed before recording started.");
+          }
           processor = new AudioWorkletNode(audioContext, "fieldwise-sarvam-pcm", {
             numberOfInputs: 1,
             numberOfOutputs: 1,
@@ -1106,11 +924,17 @@ export default function FieldwiseChatbot({
               }
             }
           };
-        } catch {
+        } catch (error) {
+          if (sessionId !== voiceSessionIdRef.current) return;
+          if (audioContext.state === "closed") throw error;
           processor = null;
         }
       }
       if (!processor) {
+        if (sessionId !== voiceSessionIdRef.current) return;
+        if (audioContext.state === "closed") {
+          throw new Error("Audio capture was closed before recording started.");
+        }
         processor = audioContext.createScriptProcessor(4096, 1, 1);
         processor.onaudioprocess = (event) => {
           event.outputBuffer.getChannelData(0).fill(0);
@@ -1146,8 +970,8 @@ export default function FieldwiseChatbot({
       }, 28000);
     } catch (error) {
       pendingStream?.getTracks().forEach((track) => track.stop());
-      stopAudioCapture(true);
       if (sessionId !== voiceSessionIdRef.current) return;
+      stopAudioCapture(true);
       voiceBusyRef.current = false;
       setIsRecording(false);
       setIsProcessingVoice(false);
@@ -1210,8 +1034,12 @@ export default function FieldwiseChatbot({
           setIsMinimized(false);
         }}
       >
-        <Bot size={24} aria-hidden="true" />
-        <span>Ask Fieldwise AI</span>
+        <Sprout
+          className="fieldwise-chat-launcher-icon"
+          size={26}
+          strokeWidth={2.2}
+          aria-hidden="true"
+        />
       </button>
     );
   }

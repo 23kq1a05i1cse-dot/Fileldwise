@@ -10,6 +10,8 @@ import {
   CloudSun,
   Database,
   Droplets,
+  Eye,
+  EyeOff,
   FlaskConical,
   Leaf,
   LockKeyhole,
@@ -38,27 +40,37 @@ const cropModelInputs = [
   { label: "Rainfall", unit: "mm", icon: CloudRain },
 ];
 
+function normalizeRegistrationPhone(value) {
+  const compact = value.replace(/[\s().-]/g, "");
+  const digits = compact.startsWith("+91")
+    ? compact.slice(3)
+    : compact.startsWith("91") && compact.length === 12
+      ? compact.slice(2)
+      : compact;
+  return /^[6-9]\d{9}$/.test(digits) ? `+91${digits}` : "";
+}
+
 export function WelcomePage({ onStart }) {
   const reduceMotion = useReducedMotion();
   const leaves = [
-    { className: "welcome-leaf welcome-leaf-one", Icon: Leaf, delay: 0 },
-    { className: "welcome-leaf welcome-leaf-two", Icon: Sprout, delay: 0.35 },
-    { className: "welcome-leaf welcome-leaf-three", Icon: Leaf, delay: 0.7 },
-    { className: "welcome-leaf welcome-leaf-four", Icon: Wheat, delay: 1.05 },
+    { className: "welcome-leaf welcome-leaf-one", Icon: Leaf, delay: 0, duration: 7.5, drift: -16, rotation: 12 },
+    { className: "welcome-leaf welcome-leaf-two", Icon: Sprout, delay: 0.35, duration: 9, drift: -12, rotation: -10 },
+    { className: "welcome-leaf welcome-leaf-three", Icon: Leaf, delay: 0.7, duration: 8.2, drift: -19, rotation: 15 },
+    { className: "welcome-leaf welcome-leaf-four", Icon: Wheat, delay: 1.05, duration: 10, drift: -13, rotation: -12 },
   ];
 
   return (
     <main className="welcome-screen">
       <div className="welcome-decoration" aria-hidden="true">
-        {leaves.map(({ className, Icon, delay }) => (
+        {leaves.map(({ className, Icon, delay, duration, drift, rotation }) => (
           <motion.span
             key={className}
             className={className}
             initial={reduceMotion ? false : { opacity: 0, y: 18, rotate: -12 }}
-            animate={reduceMotion ? { opacity: 0.16 } : { opacity: [0.12, 0.3, 0.12], y: [0, -16, 0], rotate: [-8, 8, -8] }}
-            transition={reduceMotion ? { duration: 0 } : { duration: 7, delay, repeat: Infinity, ease: "easeInOut" }}
+            animate={reduceMotion ? { opacity: 0.64 } : { opacity: [0.62, 0.92, 0.62], y: [0, drift, 0], rotate: [-rotation, rotation, -rotation] }}
+            transition={reduceMotion ? { duration: 0 } : { duration, delay, repeat: Infinity, ease: "easeInOut" }}
           >
-            <Icon size={34} strokeWidth={1.25} />
+            <Icon size={34} strokeWidth={1.5} />
           </motion.span>
         ))}
         <i className="welcome-orbit welcome-orbit-one" />
@@ -329,26 +341,62 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
   const isRegister = mode === "register";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [leavingForRegister, setLeavingForRegister] = useState(false);
-  const [sweepAxis, setSweepAxis] = useState("x");
+  const [fullName, setFullName] = useState("");
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [state, setState] = useState("");
+  const [district, setDistrict] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState({});
   const reduceMotion = useReducedMotion();
+
+  function updateField(field, setter, value, clearFields = []) {
+    setter(value);
+    setFieldErrors((current) => {
+      const fieldsToClear = [field, ...clearFields];
+      if (!fieldsToClear.some((name) => current[name])) return current;
+      const next = { ...current };
+      fieldsToClear.forEach((name) => delete next[name]);
+      return next;
+    });
+  }
 
   function submit(event) {
     event.preventDefault();
-    onSubmit({ email: email.trim(), password });
+    const credentials = { email: email.trim(), password };
+    if (!isRegister) {
+      onSubmit(credentials);
+      return;
+    }
+
+    const errors = {};
+    const normalizedEmail = email.trim();
+    const normalizedPhone = normalizeRegistrationPhone(phoneNumber);
+    if (!fullName.trim()) errors.full_name = "Enter your full name.";
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalizedEmail)) {
+      errors.email = "Enter a valid email address.";
+    }
+    if (!normalizedPhone) errors.phone_number = "Enter a valid 10-digit Indian mobile number.";
+    if (password.length < 10) errors.password = "Use at least 10 characters.";
+    if (!confirmPassword) errors.confirm_password = "Confirm your password.";
+    else if (confirmPassword !== password) errors.confirm_password = "Passwords do not match.";
+    if (!state.trim()) errors.state = "Enter your state.";
+    if (!district.trim()) errors.district = "Enter your district.";
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) return;
+
+    onSubmit({
+      ...credentials,
+      full_name: fullName.trim(),
+      phone_number: normalizedPhone,
+      state: state.trim(),
+      district: district.trim(),
+    });
   }
 
   function openRegistration() {
-    if (isRegister) {
-      onNavigate("login");
-      return;
-    }
-    if (reduceMotion) {
-      onNavigate("register");
-      return;
-    }
-    setSweepAxis(window.matchMedia("(max-width: 760px)").matches ? "y" : "x");
-    setLeavingForRegister(true);
+    onNavigate(isRegister ? "login" : "register");
   }
 
   return (
@@ -361,7 +409,7 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
         <span className="auth-photo-credit">Photo by Paddy Pohlod / Unsplash</span>
       </div>
       <motion.section
-        className="auth-form-panel glow-frame glow-card"
+        className={`auth-form-panel glow-frame glow-card${isRegister ? " auth-register-panel" : ""}`}
         initial={reduceMotion ? false : { opacity: 0, x: 14 }}
         animate={{ opacity: 1, x: 0 }}
         transition={{ duration: reduceMotion ? 0 : 0.45 }}
@@ -371,30 +419,67 @@ export function AuthPage({ mode, onSubmit, onNavigate, error, loading }) {
         <h1 className="glow-heading">{isRegister ? "Create your account." : "Sign in to Fieldwise."}</h1>
         <p className="auth-intro">{isRegister ? "Your saved recommendations stay private to your account." : "Continue to your recommendations and saved field history."}</p>
         {error && <div className="auth-error" role="alert">{error}</div>}
-        <form className="auth-form" onSubmit={submit}>
-          <label htmlFor="auth-email">Email address</label>
-          <input id="auth-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} />
-          <label htmlFor="auth-password">Password</label>
-          <input id="auth-password" type="password" autoComplete={isRegister ? "new-password" : "current-password"} required minLength={isRegister ? 10 : 1} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
-          {isRegister && <small className="auth-password-note">Use at least 10 characters.</small>}
-          <button className="auth-submit glow-button" type="submit" disabled={loading}>{loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"} <SiteIcon icon={LockKeyhole} size={17} /></button>
+        <form className={`auth-form${isRegister ? " auth-form-register" : ""}`} onSubmit={submit} noValidate={isRegister}>
+          {isRegister && (
+            <>
+              <div className="auth-field auth-field-wide">
+                <label htmlFor="auth-full-name">Full name</label>
+                <input id="auth-full-name" autoComplete="name" required maxLength={120} value={fullName} onChange={(event) => updateField("full_name", setFullName, event.target.value)} aria-invalid={Boolean(fieldErrors.full_name)} aria-describedby={fieldErrors.full_name ? "auth-full-name-error" : undefined} />
+                {fieldErrors.full_name && <small className="auth-field-error" id="auth-full-name-error" role="alert">{fieldErrors.full_name}</small>}
+              </div>
+              <div className="auth-field auth-field-wide">
+                <label htmlFor="auth-email">Email address</label>
+                <input id="auth-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => updateField("email", setEmail, event.target.value)} aria-invalid={Boolean(fieldErrors.email)} aria-describedby={fieldErrors.email ? "auth-email-error" : undefined} />
+                {fieldErrors.email && <small className="auth-field-error" id="auth-email-error" role="alert">{fieldErrors.email}</small>}
+              </div>
+              <div className="auth-field auth-field-wide">
+                <label htmlFor="auth-phone">Mobile number</label>
+                <input id="auth-phone" type="tel" inputMode="tel" autoComplete="tel" required maxLength={32} placeholder="10-digit Indian mobile number" value={phoneNumber} onChange={(event) => updateField("phone_number", setPhoneNumber, event.target.value)} aria-invalid={Boolean(fieldErrors.phone_number)} aria-describedby={fieldErrors.phone_number ? "auth-phone-error" : undefined} />
+                {fieldErrors.phone_number && <small className="auth-field-error" id="auth-phone-error" role="alert">{fieldErrors.phone_number}</small>}
+              </div>
+              <div className="auth-field">
+                <label htmlFor="auth-state">State</label>
+                <input id="auth-state" autoComplete="address-level1" required maxLength={100} value={state} onChange={(event) => updateField("state", setState, event.target.value)} aria-invalid={Boolean(fieldErrors.state)} aria-describedby={fieldErrors.state ? "auth-state-error" : undefined} />
+                {fieldErrors.state && <small className="auth-field-error" id="auth-state-error" role="alert">{fieldErrors.state}</small>}
+              </div>
+              <div className="auth-field">
+                <label htmlFor="auth-district">District</label>
+                <input id="auth-district" autoComplete="address-level2" required maxLength={100} value={district} onChange={(event) => updateField("district", setDistrict, event.target.value)} aria-invalid={Boolean(fieldErrors.district)} aria-describedby={fieldErrors.district ? "auth-district-error" : undefined} />
+                {fieldErrors.district && <small className="auth-field-error" id="auth-district-error" role="alert">{fieldErrors.district}</small>}
+              </div>
+              <div className="auth-field">
+                <label htmlFor="auth-password">Password</label>
+                <div className="auth-password-input">
+                  <input id="auth-password" type={showPassword ? "text" : "password"} autoComplete="new-password" required minLength={10} maxLength={128} value={password} onChange={(event) => updateField("password", setPassword, event.target.value, ["confirm_password"])} aria-invalid={Boolean(fieldErrors.password)} aria-describedby={fieldErrors.password ? "auth-password-error" : "auth-password-note"} />
+                  <button className="auth-password-toggle" type="button" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)}><SiteIcon icon={showPassword ? EyeOff : Eye} size={17} /></button>
+                </div>
+                {fieldErrors.password
+                  ? <small className="auth-field-error" id="auth-password-error" role="alert">{fieldErrors.password}</small>
+                  : <small className="auth-password-note" id="auth-password-note">Use at least 10 characters.</small>}
+              </div>
+              <div className="auth-field">
+                <label htmlFor="auth-confirm-password">Confirm password</label>
+                <div className="auth-password-input">
+                  <input id="auth-confirm-password" type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" required maxLength={128} value={confirmPassword} onChange={(event) => updateField("confirm_password", setConfirmPassword, event.target.value)} aria-invalid={Boolean(fieldErrors.confirm_password)} aria-describedby={fieldErrors.confirm_password ? "auth-confirm-password-error" : undefined} />
+                  <button className="auth-password-toggle" type="button" aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"} aria-pressed={showConfirmPassword} onClick={() => setShowConfirmPassword((visible) => !visible)}><SiteIcon icon={showConfirmPassword ? EyeOff : Eye} size={17} /></button>
+                </div>
+                {fieldErrors.confirm_password && <small className="auth-field-error" id="auth-confirm-password-error" role="alert">{fieldErrors.confirm_password}</small>}
+              </div>
+            </>
+          )}
+          {!isRegister && (
+            <>
+              <label htmlFor="auth-email">Email address</label>
+              <input id="auth-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} />
+              <label htmlFor="auth-password">Password</label>
+              <input id="auth-password" type="password" autoComplete="current-password" required maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} />
+            </>
+          )}
+          <button className={`auth-submit glow-button${isRegister ? " auth-field-wide" : ""}`} type="submit" disabled={loading}>{loading ? "Please wait…" : isRegister ? "Create account" : "Sign in"} <SiteIcon icon={LockKeyhole} size={17} /></button>
         </form>
         <p className="auth-switch">{isRegister ? "Already have an account?" : "New to Fieldwise?"} <button type="button" onClick={openRegistration}>{isRegister ? "Sign in" : "Create an account"}</button></p>
         <p className="auth-public-note">The public crop library is available without signing in.</p>
       </motion.section>
-      {leavingForRegister && !isRegister && (
-        <motion.div
-          className="login-liquid-sweep"
-          aria-hidden="true"
-          initial={sweepAxis === "y" ? { y: "-110%", scaleY: 0.88 } : { x: "-110%", scaleX: 0.88 }}
-          animate={sweepAxis === "y" ? { y: "110%", scaleY: 1 } : { x: "110%", scaleX: 1 }}
-          transition={{ duration: 0.82, ease: [0.76, 0, 0.24, 1] }}
-          onAnimationComplete={() => {
-            setLeavingForRegister(false);
-            onNavigate("register");
-          }}
-        />
-      )}
     </main>
   );
 }

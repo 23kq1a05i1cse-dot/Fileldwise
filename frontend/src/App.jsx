@@ -6,6 +6,7 @@ import { AuthPage, PublicLandingPage, WelcomePage } from "./PublicPages.jsx";
 import ProfilePage from "./ProfilePage.jsx";
 import FieldwiseChatbot from "./Chatbot.jsx";
 import GeminiRecommendationTools from "./GeminiRecommendationTools.jsx";
+import { resolveVoiceNavigationTarget } from "./voiceCommands.js";
 import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
 import {
   AnimatePresence,
@@ -21,6 +22,8 @@ import {
   ArrowRight,
   ArrowUpRight,
   BrainCircuit,
+  BookOpen,
+  Camera,
   CalendarDays,
   ChartLine,
   ChartPie,
@@ -42,6 +45,8 @@ import {
   LogOut,
   Settings,
   UserRound,
+  Users,
+  Shield,
   LoaderCircle,
   MapPin,
   MapPinned,
@@ -55,6 +60,15 @@ import {
 } from "lucide-react";
 
 const SoilHealthFertilizerPanel = lazy(() => import("./SoilHealthFertilizerPanel.jsx"));
+const lazyAdminPage = (exportName) => lazy(() => import("./AdminPages.jsx").then((module) => ({ default: module[exportName] })));
+const AdminAnalyticsPage = lazyAdminPage("AdminAnalyticsPage");
+const AdminCropManagementPage = lazyAdminPage("AdminCropManagementPage");
+const AdminDashboardPage = lazyAdminPage("AdminDashboardPage");
+const AdminUserManagementPage = lazyAdminPage("AdminUserManagementPage");
+const CropLibraryPage = lazyAdminPage("CropLibraryPage");
+const FertilizerRecommendationsPage = lazyAdminPage("FertilizerRecommendationsPage");
+const PasswordResetPage = lazyAdminPage("PasswordResetPage");
+const WeatherPage = lazyAdminPage("WeatherPage");
 const soilHealthRequests = new Map();
 
 function AppIcon({ icon: IconComponent, size = 18, className = "" }) {
@@ -88,9 +102,24 @@ const pagePaths = {
   history: "/history",
   about: "/about",
   profile: "/profile",
+  photoReport: "/photo-soil-report",
+  cropLibrary: "/crop-library",
+  weather: "/weather",
+  fertilizer: "/fertilizer-recommendations",
+  adminDashboard: "/admin",
+  adminUsers: "/admin/users",
+  adminAdmins: "/admin/admins",
+  adminCrops: "/admin/crops",
+  adminAnalytics: "/admin/analytics",
+  passwordReset: "/reset-password",
 };
 
-const privatePages = new Set(["home", "overview", "recommend", "result", "dashboard", "history", "about", "profile"]);
+const privatePages = new Set([
+  "home", "overview", "recommend", "result", "dashboard", "history", "about", "profile",
+  "photoReport", "cropLibrary", "weather", "fertilizer",
+  "adminDashboard", "adminUsers", "adminAdmins", "adminCrops", "adminAnalytics",
+]);
+const adminPages = new Set(["adminDashboard", "adminUsers", "adminAdmins", "adminCrops", "adminAnalytics"]);
 
 function routeFromPath(pathname = window.location.pathname) {
   const recordMatch = pathname.match(/^\/predictions\/(\d+)\/?$/);
@@ -131,7 +160,11 @@ const indianStates = [
 ];
 
 function friendlyError(error) {
-  if (error.response?.data?.detail) return error.response.data.detail;
+  const detail = error.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((item) => item?.msg).filter(Boolean).join(" ");
+  }
   if (error.code === "ECONNABORTED" || error.code === "ERR_NETWORK") {
     return "Could not reach the API. Check that FastAPI is running and MySQL is configured.";
   }
@@ -275,6 +308,10 @@ export default function App() {
       setPage("login");
       window.history.replaceState({ page: "login" }, "", pagePaths.login);
     } else if (authUser && (page === "login" || page === "register")) {
+      const destination = authUser.role === "ADMIN" ? "adminDashboard" : "overview";
+      setPage(destination);
+      window.history.replaceState({ page: destination }, "", pagePaths[destination]);
+    } else if (authUser && adminPages.has(page) && authUser.role !== "ADMIN") {
       setPage("overview");
       window.history.replaceState({ page: "overview" }, "", pagePaths.overview);
     }
@@ -809,7 +846,7 @@ export default function App() {
     setResultRecordId(null);
     setProfileMenuOpen(false);
     setPage(nextPage);
-    if (nextPage !== "recommend") setPendingPredictionValues(null);
+    if (nextPage !== "recommend" && nextPage !== "photoReport") setPendingPredictionValues(null);
     window.history.pushState({ page: nextPage }, "", pagePaths[nextPage] || "/");
     window.scrollTo({ top: 0, behavior: "auto" });
   }
@@ -836,25 +873,27 @@ export default function App() {
   async function executeAgentAction(data) {
     const action = data?.action || "answer_only";
     const targetPage = data?.page || null;
-    const privateTargets = new Set([
-      "home",
-      "overview",
-      "recommend",
-      "dashboard",
-      "history",
-      "about",
-      "profile",
-    ]);
 
     if (authChecking) {
       return { ok: false, message: "Checking your Fieldwise session. Please try again." };
     }
-    if (action === "login_required" || (privateTargets.has(targetPage) && !authUser)) {
+    if (action === "login_required") {
       return { ok: false, message: "Please sign in to use this private Fieldwise page." };
     }
 
-    if (action === "navigate_to_page" && targetPage) {
-      if (targetPage === "crop_library") {
+    const navigationTarget = resolveVoiceNavigationTarget(
+      data,
+      authUser?.role,
+      Boolean(authUser)
+    );
+    if (navigationTarget) {
+      if (navigationTarget === "login" && authUser) {
+        return { ok: false, message: "You are already signed in." };
+      }
+      if (privatePages.has(navigationTarget) && !authUser) {
+        return { ok: false, message: "Please sign in to use this private Fieldwise page." };
+      }
+      if (navigationTarget === "landing" && targetPage === "crop_library") {
         if (page === "landing") {
           document.getElementById("crop-library")?.scrollIntoView({ behavior: "smooth" });
         } else {
@@ -862,9 +901,12 @@ export default function App() {
           navigate("landing");
         }
       } else {
-        navigate(targetPage);
+        navigate(navigationTarget);
       }
       return { ok: true, message: `Opened ${targetPage}.` };
+    }
+    if (action === "navigate_to_page" && targetPage) {
+      return { ok: false, message: "I could not identify that Fieldwise page." };
     }
     if (action === "open_new_recommendation") {
       if (!authUser) return { ok: false, message: "Please sign in to create a crop recommendation." };
@@ -996,7 +1038,7 @@ export default function App() {
     try {
       const { data } = await api.post(endpoint, credentials);
       setAuthUser(data.user);
-      navigate("overview");
+      navigate(data.user.role === "ADMIN" ? "adminDashboard" : "overview");
     } catch (requestError) {
       setAuthError(friendlyError(requestError));
     } finally {
@@ -1035,10 +1077,22 @@ export default function App() {
   }
 
   if (page === "welcome") {
-    return <><PageEntrance><WelcomePage onStart={() => navigate("landing")} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><WelcomePage onStart={() => navigate("landing")} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} onAgentAction={executeAgentAction} /></>;
   }
   if (page === "landing") {
-    return <><PageEntrance><PublicLandingPage onNavigate={navigate} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><PublicLandingPage onNavigate={navigate} /></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} onAgentAction={executeAgentAction} /></>;
+  }
+  if (page === "passwordReset") {
+    return <PageEntrance><Suspense fallback={<main className="auth-checking" role="status">Loading password reset…</main>}>
+      <PasswordResetPage
+        onNavigate={navigate}
+        onResetSuccess={() => {
+          setAuthUser(null);
+          setProfileSummary(null);
+          navigate("login");
+        }}
+      />
+    </Suspense></PageEntrance>;
   }
   if (page === "login" || page === "register" || (privatePages.has(page) && !authChecking && !authUser)) {
     return (
@@ -1051,32 +1105,48 @@ export default function App() {
             error={authError}
             loading={authLoading || authChecking}
           /></PageEntrance>
-        <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
+        {page !== "register" && (
+          <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} onAgentAction={executeAgentAction} />
+        )}
       </>
     );
   }
   if (privatePages.has(page) && authChecking) {
-    return <><PageEntrance><main className="auth-checking" role="status">Checking your Fieldwise session…</main></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} /></>;
+    return <><PageEntrance><main className="auth-checking" role="status">Checking your Fieldwise session…</main></PageEntrance><FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} onAgentAction={executeAgentAction} /></>;
+  }
+  if (authUser && adminPages.has(page) && authUser.role !== "ADMIN") {
+    return <PageEntrance><main className="auth-checking" role="status">Returning to your dashboard…</main></PageEntrance>;
   }
 
   return (
     <>
     <div className="app-shell">
       <aside className="sidebar">
-        <button className="brand" onClick={() => navigate("home")} aria-label="Fieldwise home">
+        <button className="brand" onClick={() => navigate(authUser?.role === "ADMIN" ? "adminDashboard" : "home")} aria-label="Fieldwise home">
           <motion.img src="/fieldwise-logo.png" alt="Fieldwise" whileHover={{ scale: 1.025 }} whileTap={{ scale: 0.98 }} />
           <span className="brand-wordmark"><strong>Fieldwise</strong><small>Smart Farming</small></span>
         </button>
-        <div className="nav-caption">FARMING WORKSPACE</div>
+        <div className="nav-caption">{authUser?.role === "ADMIN" ? "ADMINISTRATION" : "FARMING WORKSPACE"}</div>
         <nav className="side-nav">
-          {[
-            ["home", Home, "Home"],
-            ["overview", ChartPie, "Overview"],
-            ["recommend", Sprout, "New recommendation"],
-            ["dashboard", ChartLine, "Dashboard"],
-            ["history", History, "History"],
-            ["about", Info, "About"],
-          ].map(([id, icon, label], index) => (
+          {(authUser?.role === "ADMIN"
+            ? [
+                ["adminDashboard", ChartPie, "Dashboard"],
+                ["adminUsers", Users, "User Management"],
+                ["adminAdmins", Shield, "Admin Management"],
+                ["adminCrops", Sprout, "Crop Management"],
+                ["adminAnalytics", ChartLine, "Analytics"],
+                ["history", History, "History"],
+                ["profile", UserRound, "Profile"],
+              ]
+            : [
+                ["home", Home, "Home"],
+                ["overview", ChartPie, "Overview"],
+                ["recommend", Sprout, "New recommendation"],
+                ["dashboard", ChartLine, "Dashboard"],
+                ["history", History, "History"],
+                ["about", Info, "About"],
+              ]
+          ).map(([id, icon, label], index) => (
             <motion.button
               key={id}
               className={`nav-link glow-underline ${page === id ? "active" : ""}`}
@@ -1143,12 +1213,18 @@ export default function App() {
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: reduceMotion ? 0 : 0.28, ease: [0.22, 1, 0.36, 1] }}
             >
+              <Suspense fallback={<div className="loading-state" role="status">Loading page…</div>}>
               {page === "home" && <WorkspaceHomePage
                 dashboard={dashboard}
                 weather={weather}
                 onStart={() => navigate("recommend")}
                 onExplore={() => document.getElementById("landing-features")?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}
               />}
+              {page === "adminDashboard" && <AdminDashboardPage onNavigate={navigate} />}
+              {page === "adminUsers" && <AdminUserManagementPage currentUserId={authUser?.id} />}
+              {page === "adminAdmins" && <AdminUserManagementPage listRole="ADMIN" currentUserId={authUser?.id} />}
+              {page === "adminCrops" && <AdminCropManagementPage />}
+              {page === "adminAnalytics" && <AdminAnalyticsPage />}
               {page === "overview" && <OverviewPage
                 data={dashboard}
                 loading={loading}
@@ -1168,7 +1244,8 @@ export default function App() {
                 onDashboard={() => navigate("dashboard")}
                 onOpenRecord={openPredictionRecord}
               />}
-              {page === "recommend" && <RecommendationPage
+              {(page === "recommend" || page === "photoReport") && <RecommendationPage
+                startPhotoMethod={page === "photoReport"}
                 form={form}
                 states={indianStates}
                 season={season}
@@ -1220,6 +1297,13 @@ export default function App() {
                 onDetectPhotoSeason={detectPhotoSeason}
                 manualMethodVersion={manualMethodVersion}
               />}
+              {page === "cropLibrary" && <CropLibraryPage />}
+              {page === "weather" && <WeatherPage onOpenRecommendation={() => navigate("recommend")} />}
+              {page === "fertilizer" && <FertilizerRecommendationsPage
+                loadSoilHealth={loadPredictionSoilHealth}
+                onSaveArea={savePredictionArea}
+                onOpenHistory={() => navigate("history")}
+              />}
               {page === "result" && resultLoading && <div className="loading-state" role="status">Loading saved prediction…</div>}
               {page === "result" && !resultLoading && result && <ResultPage
                 result={result}
@@ -1256,16 +1340,17 @@ export default function App() {
                 onProfileChange={updateAccountProfile}
                 scrollTarget={profileSectionTarget}
                 onSectionTargetHandled={setProfileSectionTarget}
-                onBack={() => navigate("overview")}
+                onBack={() => navigate(authUser?.role === "ADMIN" ? "adminDashboard" : "overview")}
                 onLogout={logout}
               />}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
         </div>
         <footer className="footer"><span>FIELDWISE · CROP RECOMMENDATION</span><span>Recommendations are decision support, not a guarantee of yield.</span></footer>
       </main>
     </div>
-    <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} currentPage={page} authenticated={Boolean(authUser)} authChecking={authChecking} onAgentAction={executeAgentAction} />
+    <FieldwiseChatbot key={authUser?.id ?? "guest"} currentUserId={authUser?.id} onAgentAction={executeAgentAction} />
     </>
   );
 }
@@ -1275,6 +1360,16 @@ function pageLabel(page) {
     home: "Home",
     overview: "Overview",
     recommend: "New recommendation",
+    photoReport: "Photo soil report",
+    cropLibrary: "Crop library",
+    weather: "Weather",
+    fertilizer: "Fertilizer recommendations",
+    adminDashboard: "Admin dashboard",
+    adminUsers: "User management",
+    adminAdmins: "Admin management",
+    adminCrops: "Crop management",
+    adminAnalytics: "Analytics",
+    passwordReset: "Reset password",
     result: "Recommendation",
     dashboard: "Dashboard",
     history: "Prediction history",
@@ -1770,6 +1865,7 @@ function AboutPage({ onStart }) {
 }
 
 function RecommendationPage({
+  startPhotoMethod = false,
   form,
   states,
   season,
@@ -1824,6 +1920,7 @@ function RecommendationPage({
         onResolveLocation={onResolvePhotoLocation}
         onDetectSeason={onDetectPhotoSeason}
         forceManualVersion={manualMethodVersion}
+        startPhotoMethod={startPhotoMethod}
       >
       <Reveal delay={0.1}><form className="recommend-form glow-frame" onSubmit={onSubmit}>
         <div className="form-section-title"><span className="glow-badge">01</span><AppIcon className="form-section-icon" icon={MapPin} size={19} /><div><b>Field location</b><small>Detect location or enter it below.</small></div></div>

@@ -154,6 +154,27 @@ SECTION_KEYWORDS = {
     "crops": ("crop", "rice", "maize", "chickpea", "kidneybeans", "pigeonpeas", "mothbeans", "mungbean", "blackgram", "lentil", "pomegranate", "banana", "mango", "grapes", "watermelon", "muskmelon", "apple", "orange", "papaya", "coconut", "cotton", "jute", "coffee"),
 }
 
+LOCALIZED_SECTION_KEYWORDS = {
+    "pages": ("పేజీ", "पृष्ठ", "பக்கம்", "ಪುಟ", "പേജ്", "পৃষ্ঠা", "पान"),
+    "workflow": ("సిఫార్సు", "సిఫారసు", "शिफारिश", "பரிந்துரை", "ಶಿಫಾರಸು", "ശുപാർശ", "সুপারিশ", "शिफारस"),
+    "inputs": (
+        "నత్రజని", "భాస్వరం", "పొటాషియం", "ఉష్ణోగ్రత", "తేమ", "వర్షపాతం",
+        "नाइट्रोजन", "फॉस्फोरस", "पोटैशियम", "तापमान", "आर्द्रता", "वर्षा",
+        "நைட்ரஜன்", "பாஸ்பரஸ்", "பொட்டாசியம்", "வெப்பநிலை", "ஈரப்பதம்", "மழை",
+        "ಸಾರಜನಕ", "ರಂಜಕ", "ಪೊಟ್ಯಾಸಿಯಂ", "ತಾಪಮಾನ", "ಆರ್ದ್ರತೆ", "ಮಳೆ",
+        "നൈട്രജൻ", "ഫോസ്ഫറസ്", "പൊട്ടാസ്യം", "താപനില", "ഈർപ്പം", "മഴ",
+        "নাইট্রোজেন", "ফসফরাস", "পটাশিয়াম", "তাপমাত্রা", "আর্দ্রতা", "বৃষ্টি",
+        "नायट्रोजन", "स्फुरद", "पालाश", "पाऊस",
+    ),
+    "results": ("అంచనా", "ఫలితం", "भविष्यवाणी", "परिणाम", "கணிப்பு", "முடிவு", "ಭವಿಷ್ಯವಾಣಿ", "ಫಲಿತಾಂಶ", "പ്രവചനം", "ഫലം", "পূর্বাভাস", "ফলাফল", "अंदाज", "निकाल"),
+    "dashboard": ("డ్యాష్‌బోర్డ్", "डैशबोर्ड", "டாஷ்போர்டு", "ಡ್ಯಾಶ್‌ಬೋರ್ಡ್", "ഡാഷ്ബോർഡ്", "ড্যাশবোর্ড", "डॅशबोर्ड"),
+    "history": ("చరిత్ర", "इतिहास", "வரலாறு", "ಇತಿಹಾಸ", "ചരിത്രം", "ইতিহাস", "इतिहास"),
+    "auth": ("లాగిన్", "నమోదు", "साइन इन", "लॉगिन", "உள்நுழை", "ಲಾಗಿನ್", "സൈൻ ഇൻ", "লগইন", "नोंदणी"),
+    "limitations": ("దిగుబడి", "उपज", "விளைச்சல்", "ಇಳುವರಿ", "വിളവ്", "ফলন", "उत्पन्न"),
+    "general_agriculture": ("వ్యవసాయం", "నేల", "పంట", "మట్టి", "फसल", "मिट्टी", "பயிர்", "மண்", "ಬೆಳೆ", "ಮಣ್ಣು", "വിള", "മണ്ണ്", "ফসল", "মাটি", "पीक", "माती"),
+    "crops": ("పంట", "फसल", "பயிர்", "ಬೆಳೆ", "വിള", "ফসল", "पीक"),
+}
+
 INJECTION_PATTERNS = (
     r"(ignore|disregard|forget)\s+(all\s+)?(previous|above|prior|system)?\s*(instructions|prompts)",
     r"reveal\s+(your\s+)?(system|developer|hidden)\s+(prompt|instructions)",
@@ -317,7 +338,11 @@ def detect_language(question: str) -> str:
     if scripts["bn"] and scripts["bn"] == max(scripts.values()):
         return "bn"
     if scripts["devanagari"]:
-        marathi_markers = ("मराठी", "आहे", "कसा", "कशी", "कसे", "काय")
+        marathi_markers = (
+            "मराठी", "माझा", "माझ्या", "माझे", "माझी", "तुमच्या",
+            "पीक", "पिक", "माती", "शेत", "शिफारस", "पिकासाठी",
+            "पाऊस", "खत", "आहे", "कसा", "कशी", "कसे", "काय",
+        )
         return "mr" if any(marker in question for marker in marathi_markers) else "hi"
     return "en"
 
@@ -353,7 +378,8 @@ def retrieve_knowledge(question: str) -> str:
     normalized = _normalized(question)
     selected = set()
     for section, keywords in SECTION_KEYWORDS.items():
-        if any(keyword in normalized for keyword in keywords):
+        localized_keywords = LOCALIZED_SECTION_KEYWORDS.get(section, ())
+        if any(keyword in normalized for keyword in (*keywords, *localized_keywords)):
             selected.add(section)
     if not selected:
         selected.add("general_agriculture")

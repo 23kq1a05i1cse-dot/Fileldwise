@@ -1,17 +1,30 @@
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import logging
 import os
 import re
+import secrets
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Path as ApiPath,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import extract, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -20,8 +33,10 @@ from .auth import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
     create_session_token,
+    get_current_admin,
     get_current_user,
     hash_password,
+    session_claims_from_token,
     verify_password,
 )
 from .chat import (
@@ -36,9 +51,26 @@ from .gemini import (
     gemini_rate_limiter,
     interpret_agent,
 )
-from .database import Base, engine, get_db, migrate_prediction_history
-from .models import PredictionHistory, User, UserProfile
+from .database import (
+    Base,
+    engine,
+    get_db,
+    migrate_prediction_history,
+    migrate_user_security_fields,
+    migrate_user_profiles,
+)
+from .models import PasswordResetToken, PredictionHistory, User, UserProfile
 from .schemas import (
+    AdminCreateUserRequest,
+    AdminAnalyticsResponse,
+    AdminMonthlyActivity,
+    AdminRecentAccount,
+    AdminTopCrop,
+    AdminPasswordResetResponse,
+    AdminSummaryResponse,
+    AdminUserListResponse,
+    AdminUserResponse,
+    AdminUserUpdate,
     AuthResponse,
     ChatRequest,
     ChatResponse,
@@ -53,6 +85,7 @@ from .schemas import (
     LocationDetails,
     LocationOption,
     PasswordChangeRequest,
+    PasswordResetRequest,
     PredictionRequest,
     PredictionResponse,
     ProfileActivity,
@@ -64,6 +97,7 @@ from .schemas import (
     SoilHealthResponse,
     TimeAnalyticsResponse,
     UserResponse,
+    UserRole,
     WeatherResponse,
 )
 from .seasons import detect_season
@@ -86,11 +120,14 @@ PROFILE_PHOTO_DIR = Path(
 ).resolve()
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
 _PROFILE_PHOTO_FILES = re.compile(r"^[a-f0-9]{32}\.(?:jpg|png|webp)$")
+PASSWORD_RESET_TTL_SECONDS = 30 * 60
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     get_model()
     Base.metadata.create_all(bind=engine)
+    migrate_user_security_fields()
+    migrate_user_profiles()
     migrate_prediction_history()
     yield
 
@@ -131,10 +168,14 @@ def _secure_cookie() -> bool:
     return os.getenv("COOKIE_SECURE", "true").lower() == "true"
 
 
-def _set_session_cookie(response: Response, user_id: int) -> None:
+def _set_session_cookie(
+    response: Response,
+    user_id: int,
+    session_version: int = 0,
+) -> None:
     response.set_cookie(
         key=SESSION_COOKIE,
-        value=create_session_token(user_id),
+        value=create_session_token(user_id, session_version=session_version),
         max_age=SESSION_MAX_AGE,
         httponly=True,
         secure=_secure_cookie(),
@@ -148,9 +189,23 @@ _dummy_password_hash = hash_password("invalid-login-timing-sentinel")
 
 @app.post("/api/auth/register", response_model=AuthResponse, status_code=201)
 def register(request: RegisterRequest, response: Response, db: Session = Depends(get_db)):
-    user = User(email=request.email, password_hash=hash_password(request.password))
+    user = User(
+        email=request.email,
+        password_hash=hash_password(request.password),
+        role="USER",
+    )
     db.add(user)
     try:
+        db.flush()
+        db.add(
+            UserProfile(
+                user_id=user.id,
+                full_name=request.full_name,
+                phone_number=request.phone_number,
+                state=request.state,
+                district=request.district,
+            )
+        )
         db.commit()
         db.refresh(user)
     except IntegrityError as exc:
@@ -158,8 +213,15 @@ def register(request: RegisterRequest, response: Response, db: Session = Depends
         raise HTTPException(
             status_code=409, detail="An account with this email already exists."
         ) from exc
-    _set_session_cookie(response, user.id)
-    return AuthResponse(user=UserResponse(id=user.id, email=user.email))
+    _set_session_cookie(response, user.id, user.session_version)
+    return AuthResponse(
+        user=UserResponse(
+            id=user.id,
+            email=user.email,
+            role=user.role,
+            is_active=user.is_active,
+        )
+    )
 
 
 @app.post("/api/auth/login", response_model=AuthResponse)
@@ -170,13 +232,38 @@ def login(request: LoginRequest, response: Response, db: Session = Depends(get_d
     )
     if user is None or not password_matches:
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
-    _set_session_cookie(response, user.id)
-    return AuthResponse(user=UserResponse(id=user.id, email=user.email))
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account is inactive.")
+    _set_session_cookie(response, user.id, user.session_version)
+    return AuthResponse(
+        user=UserResponse(
+            id=user.id,
+            email=user.email,
+            role=user.role,
+            is_active=user.is_active,
+        )
+    )
 
 
-@app.get("/api/auth/me", response_model=UserResponse)
-def current_session(user: User = Depends(get_current_user)):
-    return UserResponse(id=user.id, email=user.email)
+@app.get("/api/auth/me", response_model=UserResponse | None)
+def current_session(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    claims = session_claims_from_token(request.cookies.get(SESSION_COOKIE))
+    user = db.get(User, claims[0]) if claims is not None else None
+    if (
+        user is None
+        or not user.is_active
+        or claims[1] != user.session_version
+    ):
+        return None
+    return UserResponse(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        is_active=user.is_active,
+    )
 
 
 @app.post("/api/auth/logout", status_code=204)
@@ -188,6 +275,390 @@ def logout(response: Response):
         samesite="lax",
         path="/",
     )
+
+
+def _admin_user_response(
+    user: User, profile: UserProfile | None
+) -> AdminUserResponse:
+    return AdminUserResponse(
+        id=user.id,
+        email=user.email,
+        full_name=profile.full_name if profile else None,
+        phone_number=profile.phone_number if profile else None,
+        state=profile.state if profile else None,
+        district=profile.district if profile else None,
+        role=user.role,
+        is_active=user.is_active,
+        created_at=user.created_at,
+    )
+
+
+@app.get("/api/admin/summary", response_model=AdminSummaryResponse)
+def get_admin_summary(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    return AdminSummaryResponse(**_admin_summary_values(db))
+
+
+def _admin_summary_values(db: Session) -> dict[str, int]:
+    return {
+        "total_users": db.scalar(select(func.count(User.id))) or 0,
+        "active_users": db.scalar(
+            select(func.count(User.id)).where(User.is_active.is_(True))
+        )
+        or 0,
+        "total_admins": db.scalar(
+            select(func.count(User.id)).where(User.role == "ADMIN")
+        )
+        or 0,
+        "total_predictions": db.scalar(
+            select(func.count(PredictionHistory.id))
+        )
+        or 0,
+    }
+
+
+@app.get("/api/admin/analytics", response_model=AdminAnalyticsResponse)
+def get_admin_analytics(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    today = datetime.now(timezone.utc).date()
+    current_month_index = today.year * 12 + today.month - 1
+    month_starts = [
+        date(index // 12, index % 12 + 1, 1)
+        for index in range(current_month_index - 11, current_month_index + 1)
+    ]
+    next_month_index = current_month_index + 1
+    range_start = datetime.combine(month_starts[0], datetime.min.time())
+    range_end = datetime(
+        next_month_index // 12,
+        next_month_index % 12 + 1,
+        1,
+    )
+
+    def counts_by_month(timestamp_column):
+        year_column = extract("year", timestamp_column)
+        month_column = extract("month", timestamp_column)
+        rows = db.execute(
+            select(year_column, month_column, func.count())
+            .where(timestamp_column >= range_start, timestamp_column < range_end)
+            .group_by(year_column, month_column)
+        ).all()
+        return {
+            f"{int(year):04d}-{int(month):02d}": int(count)
+            for year, month, count in rows
+        }
+
+    user_counts = counts_by_month(User.created_at)
+    prediction_counts = counts_by_month(PredictionHistory.predicted_at)
+    monthly_activity = [
+        AdminMonthlyActivity(
+            month=month_start.strftime("%Y-%m"),
+            user_registrations=user_counts.get(month_start.strftime("%Y-%m"), 0),
+            predictions=prediction_counts.get(month_start.strftime("%Y-%m"), 0),
+        )
+        for month_start in month_starts
+    ]
+    top_crop_rows = db.execute(
+        select(
+            PredictionHistory.recommended_crop,
+            func.count(PredictionHistory.id),
+        )
+        .group_by(PredictionHistory.recommended_crop)
+        .order_by(
+            func.count(PredictionHistory.id).desc(),
+            PredictionHistory.recommended_crop.asc(),
+        )
+        .limit(5)
+    ).all()
+    recent_account_rows = db.execute(
+        select(User, UserProfile)
+        .outerjoin(UserProfile, UserProfile.user_id == User.id)
+        .order_by(User.created_at.desc(), User.id.desc())
+        .limit(6)
+    ).all()
+
+    return AdminAnalyticsResponse(
+        **_admin_summary_values(db),
+        monthly_activity=monthly_activity,
+        top_crops=[
+            AdminTopCrop(crop=crop, count=int(count))
+            for crop, count in top_crop_rows
+        ],
+        recent_accounts=[
+            AdminRecentAccount(
+                id=user.id,
+                email=user.email,
+                full_name=profile.full_name if profile else None,
+                role=user.role,
+                is_active=user.is_active,
+                created_at=user.created_at,
+            )
+            for user, profile in recent_account_rows
+        ],
+        database_status="connected",
+    )
+
+
+@app.get("/api/admin/users", response_model=AdminUserListResponse)
+def list_admin_users(
+    role: UserRole | None = None,
+    q: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    filters = []
+    if role is not None:
+        filters.append(User.role == role)
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                User.email.ilike(pattern),
+                UserProfile.full_name.ilike(pattern),
+            )
+        )
+
+    total = db.scalar(
+        select(func.count(User.id))
+        .select_from(User)
+        .outerjoin(UserProfile, UserProfile.user_id == User.id)
+        .where(*filters)
+    ) or 0
+    records = db.execute(
+        select(User, UserProfile)
+        .outerjoin(UserProfile, UserProfile.user_id == User.id)
+        .where(*filters)
+        .order_by(User.created_at.desc(), User.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return AdminUserListResponse(
+        users=[_admin_user_response(user, profile) for user, profile in records],
+        total=total,
+    )
+
+
+@app.post(
+    "/api/admin/users",
+    response_model=AdminUserResponse,
+    status_code=201,
+)
+def create_admin_managed_user(
+    payload: AdminCreateUserRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_admin),
+):
+    user = User(
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        is_active=True,
+    )
+    db.add(user)
+    try:
+        db.flush()
+        profile = UserProfile(
+            user_id=user.id,
+            full_name=payload.full_name,
+            phone_number=payload.phone_number,
+            state=payload.state,
+            district=payload.district,
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(user)
+        db.refresh(profile)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not create the account."
+        ) from exc
+    return _admin_user_response(user, profile)
+
+
+@app.patch(
+    "/api/admin/users/{user_id}",
+    response_model=AdminUserResponse,
+)
+def update_admin_managed_user(
+    payload: AdminUserUpdate,
+    user_id: int = ApiPath(ge=1),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    role_changed = "role" in payload.model_fields_set and payload.role != user.role
+    status_changed = (
+        "is_active" in payload.model_fields_set
+        and payload.is_active != user.is_active
+    )
+    if user.id == current_admin.id and (role_changed or status_changed):
+        raise HTTPException(
+            status_code=409,
+            detail="You cannot change your own role or account status.",
+        )
+
+    resulting_role = payload.role if "role" in payload.model_fields_set else user.role
+    resulting_active = (
+        payload.is_active
+        if "is_active" in payload.model_fields_set
+        else user.is_active
+    )
+    if (
+        user.role == "ADMIN"
+        and user.is_active
+        and (resulting_role != "ADMIN" or not resulting_active)
+    ):
+        active_admins = db.scalar(
+            select(func.count(User.id)).where(
+                User.role == "ADMIN",
+                User.is_active.is_(True),
+            )
+        ) or 0
+        if active_admins <= 1:
+            raise HTTPException(
+                status_code=409,
+                detail="The last active admin cannot be demoted or deactivated.",
+            )
+
+    if "email" in payload.model_fields_set and payload.email != user.email:
+        duplicate = db.scalar(
+            select(User.id).where(
+                User.email == payload.email,
+                User.id != user.id,
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=409, detail="An account with this email already exists."
+            )
+        user.email = payload.email
+    if "role" in payload.model_fields_set:
+        user.role = resulting_role
+    if "is_active" in payload.model_fields_set:
+        user.is_active = resulting_active
+    if role_changed or status_changed:
+        user.session_version += 1
+
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        profile = UserProfile(user_id=user.id)
+        db.add(profile)
+    for field in ("full_name", "phone_number", "state", "district"):
+        if field in payload.model_fields_set:
+            setattr(profile, field, getattr(payload, field))
+
+    try:
+        db.commit()
+        db.refresh(user)
+        db.refresh(profile)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="An account with this email already exists."
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not update the account."
+        ) from exc
+    return _admin_user_response(user, profile)
+
+
+@app.post(
+    "/api/admin/users/{user_id}/password-reset",
+    response_model=AdminPasswordResetResponse,
+    status_code=201,
+)
+def initiate_admin_password_reset(
+    user_id: int = ApiPath(ge=1),
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin),
+):
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    expires_at = now + timedelta(seconds=PASSWORD_RESET_TTL_SECONDS)
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    reset = PasswordResetToken(
+        user_id=user.id,
+        created_by=current_admin.id,
+        token_hash=token_hash,
+        expires_at=expires_at,
+    )
+    db.add(reset)
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not initiate the password reset."
+        ) from exc
+    return AdminPasswordResetResponse(
+        token=token,
+        expires_at=expires_at.replace(tzinfo=timezone.utc),
+    )
+
+
+@app.post("/api/auth/password-reset", status_code=204)
+def consume_password_reset(
+    payload: PasswordResetRequest,
+    db: Session = Depends(get_db),
+):
+    token_digest = hashlib.sha256(payload.token.encode("utf-8")).hexdigest()
+    reset = db.scalar(
+        select(PasswordResetToken).where(
+            PasswordResetToken.token_hash == token_digest
+        ).with_for_update()
+    )
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if (
+        reset is None
+        or reset.used_at is not None
+        or reset.expires_at <= now
+    ):
+        raise HTTPException(
+            status_code=400, detail="This password reset link is invalid or expired."
+        )
+    user = db.get(User, reset.user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=400, detail="This password reset link is invalid or expired."
+        )
+    user.password_hash = hash_password(payload.new_password)
+    user.session_version += 1
+    reset.used_at = now
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail="Could not reset the account password."
+        ) from exc
 
 
 def _profile_response(
@@ -203,7 +674,13 @@ def _profile_response(
     if (
         profile is not None
         and profile.updated_at >= user.created_at
-        and (profile.full_name or profile.phone_number or profile.photo_filename)
+        and (
+            profile.full_name
+            or profile.phone_number
+            or profile.state
+            or profile.district
+            or profile.photo_filename
+        )
     ):
         activity.append(
             ProfileActivity(
@@ -234,7 +711,9 @@ def _profile_response(
         full_name=profile.full_name if profile else None,
         email=user.email,
         phone_number=profile.phone_number if profile else None,
-        role=None,
+        state=profile.state if profile else None,
+        district=profile.district if profile else None,
+        role=user.role,
         created_at=user.created_at,
         status="active",
         photo_url="/profile/photo" if profile and profile.photo_filename else None,
@@ -305,6 +784,7 @@ def update_profile(
 @app.post("/api/profile/password", status_code=204)
 def change_password(
     payload: PasswordChangeRequest,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -315,13 +795,16 @@ def change_password(
             status_code=400, detail="Choose a password different from your current one."
         )
     current_user.password_hash = hash_password(payload.new_password)
+    current_user.session_version += 1
     try:
         db.commit()
+        db.refresh(current_user)
     except SQLAlchemyError as exc:
         db.rollback()
         raise HTTPException(
             status_code=500, detail="Could not update your password."
         ) from exc
+    _set_session_cookie(response, current_user.id, current_user.session_version)
 
 
 def _profile_photo_extension(contents: bytes) -> str | None:

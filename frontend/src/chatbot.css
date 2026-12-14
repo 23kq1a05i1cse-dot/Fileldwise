@@ -7,11 +7,13 @@
   font-family:"DM Sans",sans-serif;
 }
 .fieldwise-chat-toggle{
+  width:52px;
+  height:52px;
   min-height:52px;
   display:flex;
   align-items:center;
-  gap:10px;
-  padding:0 18px;
+  justify-content:center;
+  padding:0;
   border:1px solid #315d3d;
   border-radius:999px;
   background:#315d3d;
@@ -23,6 +25,19 @@
 }
 .fieldwise-chat-toggle:hover{
   background:#3d7048;
+}
+.fieldwise-chat-launcher-icon{
+  flex:none;
+  animation:fieldwise-launcher-icon-glow 2.8s ease-in-out infinite;
+  transition:transform .22s ease;
+}
+.fieldwise-chat-toggle:hover .fieldwise-chat-launcher-icon,
+.fieldwise-chat-toggle:focus-visible .fieldwise-chat-launcher-icon{
+  transform:scale(1.1) rotate(-5deg);
+}
+@keyframes fieldwise-launcher-icon-glow{
+  0%,100%{filter:drop-shadow(0 0 2px rgba(190,232,153,.3))}
+  50%{filter:drop-shadow(0 0 7px rgba(190,232,153,.72))}
 }
 .fieldwise-chat-panel{
   width:min(390px,calc(100vw - 32px));
@@ -41,6 +56,8 @@
   flex-direction:column;
   max-height:calc(100vh - 48px);
   max-height:calc(100dvh - 48px);
+  border-color:#c4d7b8;
+  box-shadow:0 22px 55px rgba(22,45,27,.24),0 0 0 1px rgba(111,157,83,.12),0 0 22px rgba(117,165,83,.16);
 }
 .fieldwise-chat-panel.is-minimized{
   width:min(340px,calc(100vw - 32px));
@@ -76,6 +93,7 @@
 }
 .fieldwise-chat-title b{
   font-size:13px;
+  text-shadow:0 0 10px rgba(218,239,187,.32);
 }
 .fieldwise-chat-title small{
   overflow:hidden;
@@ -130,6 +148,9 @@
   font-size:12px;
   line-height:1.55;
   white-space:pre-wrap;
+}
+.fieldwise-chat-message:not(.user) p{
+  text-shadow:0 0 8px rgba(113,163,92,.14);
 }
 .fieldwise-chat-speak{
   display:inline-flex;
@@ -293,6 +314,7 @@
   .fieldwise-chat-form,
   .fieldwise-chat-message,
   .fieldwise-chat-mic.recording,
+  .fieldwise-chat-launcher-icon,
   .fieldwise-chat-message.typing span,
   .fieldwise-chat-voice-status i{
     animation:none!important;
@@ -388,14 +410,6 @@
   .fieldwise-chat-panel{
     right:14px;
     bottom:14px;
-  }
-  .fieldwise-chat-toggle span{
-    display:none;
-  }
-  .fieldwise-chat-toggle{
-    width:52px;
-    padding:0;
-    justify-content:center;
   }
   .fieldwise-chat-panel{
     width:min(390px,calc(100vw - 28px));

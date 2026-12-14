@@ -53,6 +53,7 @@ class ChatScopeTests(unittest.TestCase):
         self.assertEqual(detect_language("വിള എങ്ങനെ വളർത്താം?"), "ml")
         self.assertEqual(detect_language("ফসল কীভাবে চাষ করবেন?"), "bn")
         self.assertEqual(detect_language("पिक कसे वाढवायचे?"), "mr")
+        self.assertEqual(detect_language("माझा डॅशबोर्ड दाखवा"), "mr")
 
     def test_refusal_uses_the_user_language(self):
         telugu_refusal = refusal_message(detect_language("సినిమా కథ చెప్పు"))
@@ -64,10 +65,14 @@ class ChatScopeTests(unittest.TestCase):
         registration = retrieve_knowledge("How do I register?")
         crop = retrieve_knowledge("What is rice?")
         catalog = retrieve_knowledge("Which crop classes are supported?")
+        telugu_inputs = retrieve_knowledge("నత్రజని మరియు వర్షపాతం విలువలు")
+        tamil_history = retrieve_knowledge("எனது கணிப்பு வரலாறு")
         self.assertIn("Registration creates an account", registration)
         self.assertIn("Rice (Cereal)", crop)
         self.assertNotIn("Maize (Cereal)", crop)
         self.assertIn("Maize (Cereal)", catalog)
+        self.assertIn("The seven recommendation values", telugu_inputs)
+        self.assertIn("Prediction History shows saved prediction records", tamil_history)
 
 
 class ChatEndpointTests(unittest.TestCase):

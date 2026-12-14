@@ -121,6 +121,7 @@ export default function GeminiRecommendationTools({
   onDetectSeason,
   children,
   forceManualVersion,
+  startPhotoMethod = false,
 }) {
   const [method, setMethod] = useState("manual");
   const [photoFile, setPhotoFile] = useState(null);
@@ -167,6 +168,10 @@ export default function GeminiRecommendationTools({
   useEffect(() => {
     if (forceManualVersion) setMethod("manual");
   }, [forceManualVersion]);
+
+  useEffect(() => {
+    if (startPhotoMethod) setMethod("photo");
+  }, [startPhotoMethod]);
 
   function resetPhotoAnalysis() {
     setPhotoExtracted(false);

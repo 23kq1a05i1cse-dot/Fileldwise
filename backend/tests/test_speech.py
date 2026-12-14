@@ -42,6 +42,7 @@ class SarvamSpeechTests(unittest.TestCase):
         self.assertEqual(parameters["stream_type"], ["fast"])
         self.assertEqual(parameters["endpointing"], ["manual"])
         self.assertEqual(json.loads(parameters["keyterms"][0]), SARVAM_STT_KEYTERMS)
+        self.assertEqual(len(SARVAM_STT_KEYTERMS), len(set(SARVAM_STT_KEYTERMS)))
 
     def test_realtime_url_rejects_unsupported_language_codes(self):
         with self.assertRaises(HTTPException) as raised:
@@ -60,6 +61,23 @@ class SarvamSpeechTests(unittest.TestCase):
         self.assertEqual(malayalam["model"], "bulbul:v3")
         self.assertEqual(malayalam["speaker"], "shubh")
         self.assertEqual(telugu["output_audio_codec"], "mp3")
+
+    def test_tts_preserves_each_requested_supported_language(self):
+        language_codes = (
+            "en-IN",
+            "te-IN",
+            "hi-IN",
+            "ta-IN",
+            "kn-IN",
+            "ml-IN",
+            "bn-IN",
+            "mr-IN",
+        )
+        for language_code in language_codes:
+            with self.subTest(language_code=language_code):
+                payload = _tts_payload("Fieldwise voice reply.", language_code)
+                self.assertEqual(payload["language_code"], language_code)
+                self.assertTrue(payload["speaker"])
 
     def test_tts_stream_keeps_api_key_on_backend_and_uses_stream_endpoint(self):
         response = httpx.Response(

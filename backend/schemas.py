@@ -5,6 +5,22 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+UserRole = Literal["ADMIN", "USER"]
+
+
+def _normalize_indian_mobile_number(value: str) -> str:
+    compact = re.sub(r"[\s().-]", "", value)
+    if compact.startswith("+91"):
+        digits = compact[3:]
+    elif compact.startswith("91") and len(compact) == 12:
+        digits = compact[2:]
+    else:
+        digits = compact
+    if not re.fullmatch(r"[6-9]\d{9}", digits):
+        raise ValueError("Enter a valid 10-digit Indian mobile number.")
+    return f"+91{digits}"
+
+
 class AuthCredentials(BaseModel):
     email: str = Field(min_length=3, max_length=254)
 
@@ -18,16 +34,146 @@ class AuthCredentials(BaseModel):
 
 
 class RegisterRequest(AuthCredentials):
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(min_length=1, max_length=120)
+    phone_number: str = Field(min_length=1, max_length=32)
+    state: str = Field(min_length=1, max_length=100)
+    district: str = Field(min_length=1, max_length=100)
     password: str = Field(min_length=10, max_length=128)
+
+    @field_validator("full_name", "state", "district")
+    @classmethod
+    def normalize_required_text(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("This field is required.")
+        return normalized
+
+    @field_validator("phone_number")
+    @classmethod
+    def normalize_indian_mobile_number(cls, value: str) -> str:
+        return _normalize_indian_mobile_number(value)
 
 
 class LoginRequest(AuthCredentials):
     password: str = Field(min_length=1, max_length=128)
 
+class AdminCreateUserRequest(RegisterRequest):
+    role: UserRole = "USER"
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str | None = Field(default=None, min_length=3, max_length=254)
+    full_name: str | None = Field(default=None, max_length=120)
+    phone_number: str | None = Field(default=None, max_length=32)
+    state: str | None = Field(default=None, max_length=100)
+    district: str | None = Field(default=None, max_length=100)
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("Enter a valid email address.")
+        return normalized
+
+    @field_validator("full_name", "state", "district")
+    @classmethod
+    def normalize_optional_text(cls, value: str | None) -> str | None:
+        normalized = " ".join(value.split()) if value is not None else None
+        return normalized or None
+
+    @field_validator("phone_number")
+    @classmethod
+    def normalize_phone_number(cls, value: str | None) -> str | None:
+        return _normalize_indian_mobile_number(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_update_field(self):
+        if not self.model_fields_set:
+            raise ValueError("Update at least one account field.")
+        if "email" in self.model_fields_set and self.email is None:
+            raise ValueError("Email address cannot be empty.")
+        if "role" in self.model_fields_set and self.role is None:
+            raise ValueError("Choose ADMIN or USER.")
+        if "is_active" in self.model_fields_set and self.is_active is None:
+            raise ValueError("Account status cannot be empty.")
+        return self
+
 
 class UserResponse(BaseModel):
     id: int
     email: str
+    role: UserRole
+    is_active: bool
+
+
+class AdminUserResponse(BaseModel):
+    id: int
+    email: str
+    full_name: str | None
+    phone_number: str | None
+    state: str | None
+    district: str | None
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+
+class AdminUserListResponse(BaseModel):
+    users: list[AdminUserResponse]
+    total: int
+
+
+class AdminSummaryResponse(BaseModel):
+    total_users: int
+    active_users: int
+    total_admins: int
+    total_predictions: int
+
+
+class AdminMonthlyActivity(BaseModel):
+    month: str
+    user_registrations: int
+    predictions: int
+
+
+class AdminTopCrop(BaseModel):
+    crop: str
+    count: int
+
+
+class AdminRecentAccount(BaseModel):
+    id: int
+    email: str
+    full_name: str | None
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+
+class AdminAnalyticsResponse(AdminSummaryResponse):
+    monthly_activity: list[AdminMonthlyActivity]
+    top_crops: list[AdminTopCrop]
+    recent_accounts: list[AdminRecentAccount]
+    database_status: Literal["connected"]
+
+
+class AdminPasswordResetResponse(BaseModel):
+    token: str
+    expires_at: datetime
+
+
+class PasswordResetRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
 
 
 class ProfileUpdate(BaseModel):
@@ -85,7 +231,9 @@ class ProfileResponse(BaseModel):
     full_name: str | None
     email: str
     phone_number: str | None
-    role: str | None
+    state: str | None
+    district: str | None
+    role: UserRole
     created_at: datetime
     status: Literal["active"]
     photo_url: str | None

@@ -9,7 +9,7 @@ Fieldwise helps farmers explore crop recommendations using soil and environmenta
 - Fieldwise does not predict productivity or yield.
 - Soil guidance avoids unsupported deficiency claims and unverified fertilizer rates. Product links are references, not prescriptions.
 
-The Fieldwise frontend includes a first-visit welcome screen, a public landing page, separate login and registration pages, and the existing recommendation, Overview, dashboard, history, and About views. Public pages do not require an account. Workspace and prediction data are available only after login; saved predictions and analytics are scoped to the signed-in user.
+The Fieldwise frontend includes a first-visit welcome screen, a public landing page, one login page, public USER registration, and role-specific workspaces. ADMIN accounts receive administration, account-management, catalog, analytics, history, and profile pages; USER accounts receive crop recommendations, photo soil reports, the crop library, weather, fertilizer guidance, history, and profile pages. Saved prediction data remains scoped to the signed-in user.
 
 Input validation rejects physically invalid values. Inputs outside the model's training distribution can still produce less reliable predictions; review the reported confidence and verify measurements with local agricultural guidance.
 
@@ -32,9 +32,9 @@ requirements-test.txt    Dependencies for running tests
 .env.example             Local development configuration template
 ```
 
-Local setup requires the configured application services and database. Existing prediction records are retained, and private history is scoped to the signed-in account. Startup adds prediction-history metadata to existing history tables without discarding records.
+Local setup requires the configured application services and database. Existing prediction records and users are retained. Startup applies additive schema changes; existing users are assigned the USER role and remain active. No account is automatically promoted to ADMIN.
 
-Authentication uses an HttpOnly, SameSite=Lax signed session cookie. Set `FIELDWISE_AUTH_SECRET` to a random secret in `.env` so sessions remain valid across backend restarts. The cookie defaults to `Secure` in production; set `COOKIE_SECURE=false` only for local HTTP development. `FIELDWISE_CORS_ORIGINS` is a comma-separated allowlist for the frontend origins.
+Authentication uses an HttpOnly, SameSite=Lax signed session cookie. Public registration creates USER accounts only. An authenticated ADMIN can create USER or ADMIN accounts, manage roles and account status, and initiate one-time password resets. Reset links are shown once to the admin for delivery over a trusted channel; no email-delivery service is configured. Admin-only operations are also enforced by the backend APIs. Passwords are stored as salted PBKDF2 hashes. Set `FIELDWISE_AUTH_SECRET` to a random secret in `.env` so sessions remain valid across backend restarts. The cookie defaults to `Secure` in production; set `COOKIE_SECURE=false` only for local HTTP development. `FIELDWISE_CORS_ORIGINS` is a comma-separated allowlist for the frontend origins.
 
 Season guidance varies by region and should be checked against local cropping practices. Gemini can extract reported values from an uploaded soil-report photo; extracted values should be verified before use.
 
@@ -63,6 +63,20 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Set the output as `FIELDWISE_AUTH_SECRET` in `.env`, and set `SARVAM_API_KEY` there to enable Sarvam speech recognition and speech playback. Set `GEMINI_API_KEY` to enable photo-based soil-report extraction and the text-only structured website agent; crop prediction does not call Gemini. Crop confidence is the Random Forest model's score and does not guarantee suitability. The checked-in model was serialized with scikit-learn 1.9.1; `requirements.txt` pins that runtime for prediction and model training. Quote the MySQL password in double quotes if it contains `#` or spaces. Adjust host, port, or `FIELDWISE_CORS_ORIGINS` only if your local setup differs. Do not commit `.env`; credentials are never included in source code. The backend also creates mapped tables and applies additive history migrations at startup.
 
+### Manually designate the first administrator
+
+Register the intended account through the public registration page first. Then, using a trusted MySQL administrator connection, promote only that explicitly selected account:
+
+```sql
+UPDATE users
+SET role = 'ADMIN', session_version = session_version + 1
+WHERE email = 'admin@example.com' AND role = 'USER';
+
+SELECT ROW_COUNT();
+```
+
+Replace the example address with the intended account's exact email and verify that `ROW_COUNT()` is `1`. The session version increment signs that account out; sign in again to receive its ADMIN permissions. Do not run a broad update or promote an account without explicit authorization. Additional admins should be created through the authenticated Admin Management page.
+
 ## Run the application
 
 Open two PowerShell terminals at the project root.
@@ -86,7 +100,7 @@ npm run dev
 
 Open the Vite URL printed in the terminal (normally <http://localhost:5173>). By default, the API uses the same hostname as the Vite page on port `8000`, so session cookies work for both `localhost` and `127.0.0.1`. Set `VITE_API_URL` in a `frontend/.env.local` file only if you use a different backend URL.
 
-First visits open the welcome screen at `/`; **Get Started** opens the public landing page. Use its Login/Register links to create an account. Successful authentication redirects to `/workspace`; private workspace routes redirect to `/login` when signed out.
+First visits open the welcome screen at `/`; **Get Started** opens the public landing page. Use its Login/Register links to create a USER account or sign in. The backend role determines the destination: ADMIN accounts go to `/admin` and USER accounts go to `/overview`. Private routes redirect signed-out visitors to `/login`; non-admins cannot access admin pages or APIs.
 
 ## Tests
 

@@ -48,6 +48,58 @@ _HISTORY_COLUMNS = {
     "recommendation_details_json": "TEXT",
 }
 
+_USER_PROFILE_COLUMNS = {
+    "state": "VARCHAR(100)",
+    "district": "VARCHAR(100)",
+}
+
+_USER_SECURITY_COLUMNS = {
+    "role": "VARCHAR(5) NOT NULL DEFAULT 'USER'",
+    "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+    "session_version": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
+def migrate_user_security_fields() -> None:
+    existing_columns = {
+        column["name"] for column in inspect(engine).get_columns("users")
+    }
+    with engine.begin() as connection:
+        for column, sql_type in _USER_SECURITY_COLUMNS.items():
+            if column not in existing_columns:
+                connection.execute(
+                    text(f"ALTER TABLE users ADD COLUMN {column} {sql_type}")
+                )
+
+    if engine.dialect.name in {"mysql", "mariadb"}:
+        check_constraints = {
+            constraint["name"]
+            for constraint in inspect(engine).get_check_constraints("users")
+        }
+        if "ck_users_role" not in check_constraints:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "ALTER TABLE users ADD CONSTRAINT ck_users_role "
+                        "CHECK (role IN ('ADMIN', 'USER'))"
+                    )
+                )
+
+
+def migrate_user_profiles() -> None:
+    existing_columns = {
+        column["name"] for column in inspect(engine).get_columns("user_profiles")
+    }
+    with engine.begin() as connection:
+        for column, sql_type in _USER_PROFILE_COLUMNS.items():
+            if column not in existing_columns:
+                connection.execute(
+                    text(
+                        f"ALTER TABLE user_profiles "
+                        f"ADD COLUMN {column} {sql_type} NULL"
+                    )
+                )
+
 
 def migrate_prediction_history() -> None:
     column_definitions = inspect(engine).get_columns("prediction_history")
