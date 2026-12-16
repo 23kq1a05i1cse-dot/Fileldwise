@@ -40,6 +40,8 @@ RECENT_PRECIPITATION_NOTE = (
 )
 _nominatim_lock = Lock()
 _last_nominatim_request_at = 0.0
+_nominatim_min_interval_seconds = 1.1
+_weather_cache_ttl_seconds = 600
 
 
 def _get_json_payload(url: str, provider: str) -> dict | list:
@@ -102,7 +104,9 @@ def _get_json(url: str, provider: str = "Open-Meteo") -> dict:
 def _get_nominatim_payload(url: str) -> dict | list:
     global _last_nominatim_request_at
     with _nominatim_lock:
-        delay = 1.0 - (time.monotonic() - _last_nominatim_request_at)
+        delay = _nominatim_min_interval_seconds - (
+            time.monotonic() - _last_nominatim_request_at
+        )
         if delay > 0:
             time.sleep(delay)
         _last_nominatim_request_at = time.monotonic()
@@ -168,16 +172,11 @@ def _cached_reverse_geocode(latitude: float, longitude: float) -> dict:
 
 
 def search_locations(query: str) -> list[dict]:
-    query = query.strip()
-    nominatim_error = None
-    if "," in query:
-        try:
-            results = _search_nominatim(query)
-            if results:
-                return results
-        except HTTPException as exc:
-            nominatim_error = exc
+    return [dict(result) for result in _cached_search_locations(query.strip())]
 
+
+@lru_cache(maxsize=256)
+def _cached_search_locations(query: str) -> list[dict]:
     params = urlencode(
         {
             "name": query,
@@ -189,13 +188,12 @@ def search_locations(query: str) -> list[dict]:
     )
     try:
         payload = _get_json(f"{GEOCODING_URL}?{params}")
-    except HTTPException:
-        if nominatim_error:
-            raise nominatim_error
-        return _search_nominatim(query)
+    except HTTPException as geocoding_error:
+        try:
+            return _search_nominatim(query)
+        except HTTPException as fallback_error:
+            raise fallback_error from geocoding_error
     if payload.get("error"):
-        if nominatim_error:
-            raise nominatim_error
         return _search_nominatim(query)
 
     results = [
@@ -214,8 +212,6 @@ def search_locations(query: str) -> list[dict]:
     ]
     if results:
         return results
-    if nominatim_error:
-        raise nominatim_error
     return _search_nominatim(query)
 
 
@@ -290,6 +286,25 @@ def _search_nominatim(query: str) -> list[dict]:
 
 
 def get_weather(latitude: float, longitude: float) -> dict:
+    cache_window = int(time.time() // _weather_cache_ttl_seconds)
+    result = _cached_weather(
+        round(latitude, 2),
+        round(longitude, 2),
+        cache_window,
+    )
+    return dict(result)
+
+
+@lru_cache(maxsize=512)
+def _cached_weather(
+    latitude: float,
+    longitude: float,
+    _cache_window: int,
+) -> dict:
+    return _fetch_weather(latitude, longitude)
+
+
+def _fetch_weather(latitude: float, longitude: float) -> dict:
     params = urlencode(
         {
             "latitude": latitude,

@@ -13,6 +13,8 @@ from backend.models import PredictionHistory, User
 from backend.seasons import detect_season
 from backend.services import FEATURES, predict_crop
 from backend.weather import (
+    _cached_search_locations,
+    _cached_weather,
     _get_json_payload,
     _search_nominatim,
     get_weather,
@@ -22,6 +24,10 @@ from backend.weather import (
 
 
 class WeatherIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        _cached_search_locations.cache_clear()
+        _cached_weather.cache_clear()
+
     def test_upstream_http_status_is_logged_and_transient_errors_are_retryable(self):
         for upstream_status, expected_status in ((429, 503), (503, 503), (403, 502)):
             with self.subTest(upstream_status=upstream_status):
@@ -199,6 +205,68 @@ class WeatherIntegrationTests(unittest.TestCase):
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["country_code"], "IN")
+
+    def test_location_search_prefers_open_meteo_and_caches_results(self):
+        get_json = Mock(
+            return_value={
+                "results": [
+                    {
+                        "id": 1262321,
+                        "name": "Mysuru",
+                        "country_code": "IN",
+                        "latitude": 12.29791,
+                        "longitude": 76.63925,
+                        "admin1": "Karnataka",
+                        "admin2": "Mysuru",
+                    }
+                ]
+            }
+        )
+        with patch("backend.weather._get_json", get_json), patch(
+            "backend.weather._get_nominatim_payload"
+        ) as nominatim:
+            first = search_locations("Mysuru, Karnataka")
+            second = search_locations("Mysuru, Karnataka")
+
+        self.assertEqual(first, second)
+        get_json.assert_called_once()
+        nominatim.assert_not_called()
+
+    def test_location_search_falls_back_to_nominatim(self):
+        with patch("backend.weather._get_json", return_value={"results": []}), patch(
+            "backend.weather._get_nominatim_payload",
+            return_value=[
+                {
+                    "place_id": 123,
+                    "name": "Mysuru",
+                    "lat": "12.29791",
+                    "lon": "76.63925",
+                    "address": {
+                        "city": "Mysuru",
+                        "state": "Karnataka",
+                        "country_code": "in",
+                    },
+                }
+            ],
+        ) as nominatim:
+            result = search_locations("Mysuru, Karnataka")
+
+        self.assertEqual(result[0]["name"], "Mysuru")
+        nominatim.assert_called_once()
+
+    def test_weather_results_are_cached_by_nearby_coordinates(self):
+        with (
+            patch("backend.weather.time.time", return_value=12345.0),
+            patch(
+                "backend.weather._fetch_weather",
+                return_value={"source": "Open-Meteo", "temperature_2m": 24.0},
+            ) as fetch_weather,
+        ):
+            first = get_weather(12.345, 76.678)
+            second = get_weather(12.346, 76.679)
+
+        self.assertEqual(first, second)
+        fetch_weather.assert_called_once_with(12.35, 76.68)
 
     @patch("backend.weather._get_nominatim_payload")
     def test_nominatim_search_resolves_village_district_and_state(self, get_payload):
