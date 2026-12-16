@@ -171,6 +171,12 @@ function friendlyError(error) {
   return "The request failed. Please try again.";
 }
 
+function weatherFallbackMessage(detail) {
+  return detail
+    ? `${detail} Retry or enter climate values manually.`
+    : "Weather unavailable. Retry or enter climate values manually.";
+}
+
 function loadPredictionSoilHealth(recordId) {
   const pendingRequest = soilHealthRequests.get(recordId);
   if (pendingRequest) return pendingRequest;
@@ -535,7 +541,7 @@ export default function App() {
       } else {
         failures.push("Could not resolve coordinates. Search for a place instead.");
       }
-      if (weatherError) failures.push("Weather unavailable. Retry or enter climate values.");
+      if (weatherError) failures.push(weatherFallbackMessage(weatherError));
       setError(failures.join(" "));
     } catch (locationError) {
       setError(locationError.code === 1
@@ -736,7 +742,7 @@ export default function App() {
     setLocationOptions([]);
     setError("");
     const weatherError = await loadWeatherAt(option.latitude, option.longitude);
-    if (weatherError) setError("Location selected; weather unavailable. Retry or enter climate values.");
+    if (weatherError) setError(`Location selected; ${weatherFallbackMessage(weatherError)}`);
   }
 
   async function loadWeatherAt(latitude, longitude) {
@@ -766,7 +772,7 @@ export default function App() {
 
     setError("");
     const weatherError = await loadWeatherAt(location.latitude, location.longitude);
-    if (weatherError) setError("Weather unavailable. Retry or enter climate values.");
+    if (weatherError) setError(weatherFallbackMessage(weatherError));
   }
 
   async function submitPredictionValues(values, photoContext, signal) {

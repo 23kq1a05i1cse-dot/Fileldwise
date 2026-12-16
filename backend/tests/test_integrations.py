@@ -42,6 +42,12 @@ class WeatherIntegrationTests(unittest.TestCase):
                 self.assertEqual(raised.exception.status_code, expected_status)
                 self.assertIs(raised.exception.__cause__, error)
                 self.assertIn(str(upstream_status), " ".join(logs.output))
+                if upstream_status == 429:
+                    self.assertIn("rate-limiting", raised.exception.detail)
+                elif upstream_status == 503:
+                    self.assertIn("temporarily unavailable", raised.exception.detail)
+                else:
+                    self.assertIn("rejected the request", raised.exception.detail)
 
     @patch("backend.weather.urlopen")
     def test_geocoding_request_uses_configured_application_identity(self, urlopen):

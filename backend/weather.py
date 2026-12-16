@@ -62,12 +62,18 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
         return payload
     except HTTPError as exc:
         logger.warning("%s request failed with HTTP %d.", provider, exc.code)
-        status_code = (
-            503 if exc.code == 429 or 500 <= exc.code < 600 else 502
-        )
+        if exc.code == 429:
+            status_code = 503
+            detail = f"{provider} is rate-limiting requests. Retry shortly."
+        elif 500 <= exc.code < 600:
+            status_code = 503
+            detail = f"{provider} is temporarily unavailable (HTTP {exc.code})."
+        else:
+            status_code = 502
+            detail = f"{provider} rejected the request (HTTP {exc.code})."
         raise HTTPException(
             status_code=status_code,
-            detail="Location or weather information is temporarily unavailable.",
+            detail=detail,
         ) from exc
     except (URLError, TimeoutError, OSError) as exc:
         logger.warning("%s request failed (%s).", provider, type(exc).__name__)
