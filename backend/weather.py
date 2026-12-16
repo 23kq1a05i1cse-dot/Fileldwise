@@ -25,10 +25,10 @@ NOMINATIM_SEARCH_URL = os.getenv(
 )
 NOMINATIM_USER_AGENT = os.getenv(
     "NOMINATIM_USER_AGENT",
-    "FieldwiseCropAdvisor/1.0 (http://127.0.0.1:5173/)",
+    "FieldwiseCropAdvisor/1.0 (+https://fileldwise.vercel.app/)",
 )
 NOMINATIM_REFERER = os.getenv(
-    "NOMINATIM_REFERER", "http://127.0.0.1:5173/"
+    "NOMINATIM_REFERER", "https://fileldwise.vercel.app/"
 )
 PRECIPITATION_NOTE = (
     "Daily forecast precipitation is context only; it is not a measured seasonal "
@@ -60,7 +60,16 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
                 detail="Location or weather information is temporarily unavailable.",
             )
         return payload
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except HTTPError as exc:
+        logger.warning("%s request failed with HTTP %d.", provider, exc.code)
+        status_code = (
+            503 if exc.code == 429 or 500 <= exc.code < 600 else 502
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail="Location or weather information is temporarily unavailable.",
+        ) from exc
+    except (URLError, TimeoutError, OSError) as exc:
         logger.warning("%s request failed (%s).", provider, type(exc).__name__)
         raise HTTPException(
             status_code=502,

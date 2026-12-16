@@ -1,5 +1,6 @@
 import unittest
 from datetime import date, timedelta
+from urllib.error import HTTPError
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -21,6 +22,27 @@ from backend.weather import (
 
 
 class WeatherIntegrationTests(unittest.TestCase):
+    def test_upstream_http_status_is_logged_and_transient_errors_are_retryable(self):
+        for upstream_status, expected_status in ((429, 503), (503, 503), (403, 502)):
+            with self.subTest(upstream_status=upstream_status):
+                error = HTTPError(
+                    "https://weather.example/",
+                    upstream_status,
+                    "upstream failure",
+                    {},
+                    None,
+                )
+                with patch("backend.weather.urlopen", side_effect=error):
+                    with self.assertLogs("backend.weather", level="WARNING") as logs:
+                        with self.assertRaises(HTTPException) as raised:
+                            _get_json_payload(
+                                "https://weather.example/", "Open-Meteo"
+                            )
+
+                self.assertEqual(raised.exception.status_code, expected_status)
+                self.assertIs(raised.exception.__cause__, error)
+                self.assertIn(str(upstream_status), " ".join(logs.output))
+
     @patch("backend.weather.urlopen")
     def test_geocoding_request_uses_configured_application_identity(self, urlopen):
         response = MagicMock()
@@ -42,6 +64,12 @@ class WeatherIntegrationTests(unittest.TestCase):
             request.get_header("Referer"),
             "https://fieldwise.example/",
         )
+
+    def test_default_nominatim_identity_uses_production_https_origin(self):
+        from backend.weather import NOMINATIM_REFERER, NOMINATIM_USER_AGENT
+
+        self.assertIn("https://fileldwise.vercel.app/", NOMINATIM_USER_AGENT)
+        self.assertEqual(NOMINATIM_REFERER, "https://fileldwise.vercel.app/")
 
     @patch("backend.weather._get_nominatim_payload")
     def test_reverse_geocoding_returns_place_district_and_state(self, get_payload):
