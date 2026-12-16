@@ -23,6 +23,13 @@ REVERSE_GEOCODING_URL = os.getenv(
 NOMINATIM_SEARCH_URL = os.getenv(
     "NOMINATIM_SEARCH_URL", "https://nominatim.openstreetmap.org/search"
 )
+NOMINATIM_USER_AGENT = os.getenv(
+    "NOMINATIM_USER_AGENT",
+    "FieldwiseCropAdvisor/1.0 (http://127.0.0.1:5173/)",
+)
+NOMINATIM_REFERER = os.getenv(
+    "NOMINATIM_REFERER", "http://127.0.0.1:5173/"
+)
 PRECIPITATION_NOTE = (
     "Daily forecast precipitation is context only; it is not a measured seasonal "
     "rainfall total and is not used for the recommendation."
@@ -39,8 +46,8 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
     request = Request(
         url,
         headers={
-            "User-Agent": "FieldwiseCropAdvisor/1.0 (http://127.0.0.1:5173/)",
-            "Referer": "http://127.0.0.1:5173/",
+            "User-Agent": NOMINATIM_USER_AGENT,
+            "Referer": NOMINATIM_REFERER,
         },
     )
     try:

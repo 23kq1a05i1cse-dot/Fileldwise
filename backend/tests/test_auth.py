@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.testclient import TestClient
@@ -844,6 +845,29 @@ class AuthRouteTests(unittest.TestCase):
 
         self.client.post("/api/auth/logout")
         self.assertEqual(self.client.get("/api/profile/photo").status_code, 401)
+
+    def test_health_reports_database_readiness(self):
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_health_returns_unavailable_when_database_query_fails(self):
+        original_override = app.dependency_overrides[get_db]
+
+        class UnavailableSession:
+            def execute(self, _statement):
+                raise SQLAlchemyError("database unavailable")
+
+        def unavailable_db():
+            yield UnavailableSession()
+
+        app.dependency_overrides[get_db] = unavailable_db
+        try:
+            response = self.client.get("/api/health")
+        finally:
+            app.dependency_overrides[get_db] = original_override
+
+        self.assertEqual(response.status_code, 503)
 
 
 if __name__ == "__main__":

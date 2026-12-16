@@ -23,8 +23,8 @@ from fastapi import (
     WebSocket,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import extract, func, or_, select, update
+from fastapi.responses import StreamingResponse
+from sqlalchemy import extract, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -61,6 +61,13 @@ from .database import (
     verify_database_connection,
 )
 from .models import PasswordResetToken, PredictionHistory, User, UserProfile
+from .photo_storage import (
+    ProfilePhotoStorageError,
+    delete_profile_photo,
+    load_profile_photo,
+    store_profile_photo,
+    validate_profile_photo_storage,
+)
 from .schemas import (
     AdminCreateUserRequest,
     AdminAnalyticsResponse,
@@ -127,6 +134,7 @@ PASSWORD_RESET_TTL_SECONDS = 30 * 60
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_profile_photo_storage()
     verify_database_connection()
     get_model()
     Base.metadata.create_all(bind=engine)
@@ -868,31 +876,34 @@ def upload_profile_photo(
         db.add(profile)
     old_filename = profile.photo_filename
     filename = f"{uuid4().hex}.{extension}"
-    photo_path = PROFILE_PHOTO_DIR / filename
     try:
-        PROFILE_PHOTO_DIR.mkdir(parents=True, exist_ok=True)
-        with photo_path.open("xb") as photo_file:
-            photo_file.write(contents)
+        store_profile_photo(filename, contents, PROFILE_PHOTO_DIR)
         profile.photo_filename = filename
         db.commit()
         db.refresh(profile)
-    except (OSError, SQLAlchemyError) as exc:
+    except ProfilePhotoStorageError as exc:
         db.rollback()
         try:
-            if photo_path.exists():
-                photo_path.unlink()
-        except OSError:
+            delete_profile_photo(filename, PROFILE_PHOTO_DIR)
+        except ProfilePhotoStorageError:
+            logger.warning("Could not remove an incomplete Fieldwise profile photo.")
+        raise HTTPException(
+            status_code=503, detail="Profile photo storage is temporarily unavailable."
+        ) from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        try:
+            delete_profile_photo(filename, PROFILE_PHOTO_DIR)
+        except ProfilePhotoStorageError:
             logger.warning("Could not remove an incomplete Fieldwise profile photo.")
         raise HTTPException(
             status_code=500, detail="Could not save your profile photo."
         ) from exc
 
     if old_filename and _PROFILE_PHOTO_FILES.fullmatch(old_filename):
-        old_path = PROFILE_PHOTO_DIR / old_filename
         try:
-            if old_path.exists():
-                old_path.unlink()
-        except OSError:
+            delete_profile_photo(old_filename, PROFILE_PHOTO_DIR)
+        except ProfilePhotoStorageError:
             logger.warning("Could not remove a replaced Fieldwise profile photo.")
     return _profile_response(db, current_user, profile)
 
@@ -906,16 +917,22 @@ def get_profile_photo(
     filename = profile.photo_filename if profile else None
     if not filename or not _PROFILE_PHOTO_FILES.fullmatch(filename):
         raise HTTPException(status_code=404, detail="No profile photo is available.")
-    photo_path = PROFILE_PHOTO_DIR / filename
-    if not photo_path.is_file():
+    try:
+        contents = load_profile_photo(filename, PROFILE_PHOTO_DIR)
+    except ProfilePhotoStorageError as exc:
+        logger.warning("Could not load a Fieldwise profile photo.")
+        raise HTTPException(
+            status_code=503, detail="Profile photo storage is temporarily unavailable."
+        ) from exc
+    if contents is None:
         raise HTTPException(status_code=404, detail="No profile photo is available.")
     media_type = {
         ".jpg": "image/jpeg",
         ".png": "image/png",
         ".webp": "image/webp",
-    }[photo_path.suffix]
-    return FileResponse(
-        photo_path,
+    }[Path(filename).suffix]
+    return Response(
+        content=contents,
         media_type=media_type,
         headers={
             "Cache-Control": "private, no-store",
@@ -925,7 +942,14 @@ def get_profile_photo(
 
 
 @app.get("/api/health")
-def health():
+def health(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.warning("Database readiness check failed.")
+        raise HTTPException(
+            status_code=503, detail="Database is temporarily unavailable."
+        ) from exc
     return {"status": "ok"}
 
 

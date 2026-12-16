@@ -13,3 +13,4 @@ cryptography
 python-dotenv
 httpx
 websockets>=14
+boto3==1.45.1

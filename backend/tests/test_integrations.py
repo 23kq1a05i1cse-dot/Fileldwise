@@ -1,6 +1,6 @@
 import unittest
 from datetime import date, timedelta
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 from fastapi import HTTPException
@@ -12,6 +12,7 @@ from backend.models import PredictionHistory, User
 from backend.seasons import detect_season
 from backend.services import FEATURES, predict_crop
 from backend.weather import (
+    _get_json_payload,
     _search_nominatim,
     get_weather,
     reverse_geocode,
@@ -20,6 +21,28 @@ from backend.weather import (
 
 
 class WeatherIntegrationTests(unittest.TestCase):
+    @patch("backend.weather.urlopen")
+    def test_geocoding_request_uses_configured_application_identity(self, urlopen):
+        response = MagicMock()
+        response.read.return_value = b"{}"
+        urlopen.return_value.__enter__.return_value = response
+
+        with (
+            patch("backend.weather.NOMINATIM_USER_AGENT", "Fieldwise/1.0 contact:test@example.com"),
+            patch("backend.weather.NOMINATIM_REFERER", "https://fieldwise.example/"),
+        ):
+            _get_json_payload("https://nominatim.example/reverse", "Nominatim")
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(
+            request.get_header("User-agent"),
+            "Fieldwise/1.0 contact:test@example.com",
+        )
+        self.assertEqual(
+            request.get_header("Referer"),
+            "https://fieldwise.example/",
+        )
+
     @patch("backend.weather._get_nominatim_payload")
     def test_reverse_geocoding_returns_place_district_and_state(self, get_payload):
         get_payload.return_value = {

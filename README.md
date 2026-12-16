@@ -102,6 +102,33 @@ Open the Vite URL printed in the terminal (normally <http://localhost:5173>). By
 
 First visits open the welcome screen at `/`; **Get Started** opens the public landing page. Use its Login/Register links to create a USER account or sign in. The backend role determines the destination: ADMIN accounts go to `/admin` and USER accounts go to `/overview`. Private routes redirect signed-out visitors to `/login`; non-admins cannot access admin pages or APIs.
 
+## Production deployment (DigitalOcean)
+
+The recommended production layout is one DigitalOcean App Platform app with a static-site component for the Vite frontend and a Python web-service component for FastAPI, plus DigitalOcean Managed MySQL and a private Spaces bucket for profile photos. Use App Platform ingress to route `/api` to the backend and `/` to the frontend, and set the static site's `catchall_document` to `index.html` so direct navigation to frontend routes continues to work. This keeps the browser API and frontend same-origin.
+
+App Platform's local filesystem is ephemeral. The backend uses the local profile-photo directory for development when no `SPACES_*` values are set; when all Spaces settings are configured, profile photos are stored in the private bucket and continue to be served through the authenticated API. Never make the bucket public. Before changing an existing deployment to Spaces, copy any existing `backend/uploads/profile-photos` objects into the bucket with their current generated filenames so profile records keep resolving.
+
+### Build and runtime configuration
+
+- Frontend component source directory: `frontend`; build command: `npm ci && npm run build`; output directory: `dist`; set build-time `VITE_API_URL=/api`.
+- Backend component source directory: repository root; the Python buildpack installs `requirements.txt`; run command: `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`; HTTP port: `8080`; health-check path: `/api/health`.
+- `.python-version` pins the deployment runtime to the Python 3.11 series used by the local environment. The model was serialized with `scikit-learn==1.9.1`; do not change that pin without validating model loading and predictions.
+- Configure App Platform ingress so `/api` (including `/api/voice/realtime`) reaches the backend and `/` reaches the static site. Configure the backend CORS allowlist with the exact public frontend origin; the app's same-origin routing avoids cross-site session-cookie issues.
+
+### Production environment
+
+Set these in the provider's environment-variable/secret settings, not in Git or a frontend `VITE_*` secret:
+
+- Database: on Render, set `DATABASE_URL` to Aiven's MySQL connection URL using the `mysql+pymysql` driver (URL-encode reserved characters in credentials). Set `MYSQL_SSL_CA` to Aiven's CA certificate PEM or the path to a Render secret file containing it; production startup requires this verified TLS certificate. The application requires `DATABASE_URL` on Render and does not load local `.env` configuration there. Local development can use `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_DATABASE`.
+- Sessions and browser access: generate a long random `FIELDWISE_AUTH_SECRET` and keep it stable across restarts; set `COOKIE_SECURE=true` and `FIELDWISE_CORS_ORIGINS` to the exact HTTPS site origin.
+- Durable profile photos: set `SPACES_BUCKET`, `SPACES_REGION`, `SPACES_ENDPOINT_URL`, `SPACES_ACCESS_KEY_ID`, and `SPACES_SECRET_ACCESS_KEY` together. Use a bucket-scoped key and keep the bucket private.
+- Supported AI features: set `GEMINI_API_KEY` and `SARVAM_API_KEY`; optionally set `GEMINI_MODEL`.
+- Geocoding: set `NOMINATIM_USER_AGENT` to an identifying Fieldwise application string with a contact address, `NOMINATIM_REFERER` to the public site URL, and retain configurable `NOMINATIM_SEARCH_URL` and `REVERSE_GEOCODING_URL`. Respect the [Nominatim usage policy](https://operations.osmfoundation.org/policies/nominatim/).
+
+The backend's startup creates mapped tables and applies additive migrations, so first deploy against a fresh or backed-up database and use an account with the required schema permissions. Do not copy `.env` to the host. Register the intended first account, then deliberately promote only that account to ADMIN using the procedure above; public registration must remain USER-only. Password-reset links still require trusted manual delivery because no mail service is configured.
+
+Before switching production traffic, verify `/api/health` (which checks MySQL readiness), a measured-input crop prediction, authenticated USER and ADMIN flows, profile-photo upload/read, frontend deep links, Gemini report extraction and website agent, Sarvam voice/TTS, weather/geocoding, and database migrations. Use real production credentials and real database records; do not seed dummy data. Back up the database before schema changes.
+
 ## Tests
 
 Install the test dependencies and run the backend suite from the project root:
