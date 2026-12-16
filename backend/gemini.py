@@ -440,8 +440,20 @@ def _call_gemini_payload(
             response_body = response.read()
     except HTTPError as exc:
         logger.warning("Gemini request returned HTTP %d.", exc.code)
-        if exc.code in (401, 403):
-            raise HTTPException(status_code=502, detail="The Fieldwise service could not process the request.") from exc
+        if exc.code == 401:
+            raise HTTPException(
+                status_code=502,
+                detail="Gemini rejected the configured API key. Verify that it is active and authorized for the Gemini API.",
+            ) from exc
+        if exc.code == 403:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Gemini denied access. Use an authorization key or a standard "
+                    "key restricted to the Generative Language API, and verify "
+                    "that its project has Gemini API access."
+                ),
+            ) from exc
         if exc.code == 429:
             raise HTTPException(
                 status_code=503,

@@ -132,6 +132,39 @@ class GeminiExtractionTests(unittest.TestCase):
         self.assertIn("rate-limited", str(raised.exception.detail))
         self.assertIn("API quota", str(raised.exception.detail))
 
+    def test_upstream_forbidden_reports_api_key_access_guidance(self):
+        error = HTTPError(
+            "https://example.invalid",
+            403,
+            "forbidden",
+            {},
+            None,
+        )
+        with patch("backend.gemini.urlopen", side_effect=error):
+            with self.assertRaises(HTTPException) as raised:
+                _call_gemini("test-key", [], "test prompt")
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertIn("authorization key", raised.exception.detail)
+        self.assertIn("restricted to the Generative Language API", raised.exception.detail)
+        self.assertNotIn("test-key", raised.exception.detail)
+
+    def test_upstream_unauthorized_reports_api_key_guidance(self):
+        error = HTTPError(
+            "https://example.invalid",
+            401,
+            "unauthorized",
+            {},
+            None,
+        )
+        with patch("backend.gemini.urlopen", side_effect=error):
+            with self.assertRaises(HTTPException) as raised:
+                _call_gemini("test-key", [], "test prompt")
+
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertIn("Gemini rejected the configured API key", raised.exception.detail)
+        self.assertNotIn("test-key", raised.exception.detail)
+
     def test_report_missing_climate_values_remain_null(self):
         payload = {
             "output_text": json.dumps({
