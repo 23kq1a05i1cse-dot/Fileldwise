@@ -1,18 +1,71 @@
 import os
+import ssl
+import logging
 
 from dotenv import load_dotenv
 from sqlalchemy import URL, create_engine, inspect, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+
+def _is_production_environment() -> bool:
+    return (
+        os.getenv("RENDER", "").strip().lower() == "true"
+        or os.getenv("APP_ENV", "").strip().lower() in {"production", "prod"}
+    )
+
+
+def _load_local_environment() -> None:
+    if not _is_production_environment():
+        load_dotenv(override=False)
+
+
+_load_local_environment()
 
 
 def _database_url() -> URL:
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        try:
+            url = make_url(database_url)
+        except ArgumentError as exc:
+            raise RuntimeError("DATABASE_URL must be a valid MySQL connection URL.") from exc
+
+        if url.drivername == "mysql":
+            url = url.set(drivername="mysql+pymysql")
+        if url.drivername != "mysql+pymysql":
+            raise RuntimeError("DATABASE_URL must use the mysql+pymysql driver.")
+        if not url.username or not url.password or not url.host or not url.database:
+            raise RuntimeError(
+                "DATABASE_URL must include a username, password, remote host, and database."
+            )
+        _ssl_mode_from_url(url)
+        url = url.set(
+            query={
+                key: value
+                for key, value in url.query.items()
+                if key not in {"ssl-mode", "ssl_mode", "sslmode"}
+            }
+        )
+        if "charset" not in url.query:
+            url = url.update_query_dict({"charset": "utf8mb4"})
+        return url
+
+    if _is_production_environment():
+        raise RuntimeError(
+            "DATABASE_URL is required in production. Configure it in the service environment."
+        )
+
     required = ("MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_HOST", "MYSQL_DATABASE")
     missing = [key for key in required if not os.getenv(key)]
     if missing:
         raise RuntimeError(
-            "Missing MySQL configuration in .env: " + ", ".join(missing)
+            "DATABASE_URL or local MySQL configuration is required; missing "
+            + ", ".join(missing)
         )
 
     return URL.create(
@@ -26,8 +79,82 @@ def _database_url() -> URL:
     )
 
 
-engine = create_engine(_database_url(), pool_pre_ping=True)
+def _ssl_mode_from_url(url: URL) -> str | None:
+    ssl_mode = (
+        url.query.get("ssl-mode")
+        or url.query.get("ssl_mode")
+        or url.query.get("sslmode")
+    )
+    if not ssl_mode:
+        return None
+    normalized_mode = str(ssl_mode).upper()
+    if normalized_mode not in {"REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"}:
+        raise RuntimeError(
+            "DATABASE_URL must require TLS; disable or unsupported SSL modes are not allowed."
+        )
+    return normalized_mode
+
+
+def _database_connect_args(database_url: str | None = None) -> dict:
+    ca = os.getenv("MYSQL_SSL_CA", "").strip()
+    ssl_mode = None
+    if database_url:
+        try:
+            url = make_url(database_url)
+        except ArgumentError as exc:
+            raise RuntimeError("DATABASE_URL must be a valid MySQL connection URL.") from exc
+        ssl_mode = _ssl_mode_from_url(url)
+
+    if ca:
+        if "-----BEGIN CERTIFICATE-----" in ca:
+            context = ssl.create_default_context(cadata=ca)
+        else:
+            context = ssl.create_default_context(cafile=ca)
+        return {"ssl": context}
+    if _is_production_environment():
+        raise RuntimeError(
+            "MYSQL_SSL_CA is required in production to verify the MySQL server certificate."
+        )
+    if ssl_mode:
+        return {"ssl": ssl.create_default_context()}
+    return {}
+
+
+_configured_database_url = os.getenv("DATABASE_URL", "").strip()
+engine = create_engine(
+    _database_url(),
+    connect_args={
+        "connect_timeout": 10,
+        **_database_connect_args(_configured_database_url or None),
+    },
+    pool_pre_ping=True,
+    pool_recycle=1800,
+    pool_size=5,
+    max_overflow=5,
+    pool_timeout=30,
+)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+def verify_database_connection() -> None:
+    logger.info(
+        "Database configuration: environment=%s driver=%s hostname=%s database=%s",
+        "production" if _is_production_environment() else "development",
+        engine.url.drivername,
+        engine.url.host,
+        engine.url.database,
+    )
+    try:
+        with engine.connect() as connection:
+            if connection.execute(text("SELECT 1")).scalar_one() != 1:
+                raise RuntimeError("Database SELECT 1 returned an unexpected result.")
+    except SQLAlchemyError as exc:
+        raise RuntimeError(
+            "Could not connect to MySQL. Check DATABASE_URL, database availability, "
+            "network access, and TLS settings."
+        ) from exc
+    logger.info("Database SELECT 1 check succeeded.")
+
 
 _HISTORY_COLUMNS = {
     "location_name": "VARCHAR(255)",

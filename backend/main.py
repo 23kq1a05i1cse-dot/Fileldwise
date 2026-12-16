@@ -58,6 +58,7 @@ from .database import (
     migrate_prediction_history,
     migrate_user_security_fields,
     migrate_user_profiles,
+    verify_database_connection,
 )
 from .models import PasswordResetToken, PredictionHistory, User, UserProfile
 from .schemas import (
@@ -126,6 +127,7 @@ PASSWORD_RESET_TTL_SECONDS = 30 * 60
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    verify_database_connection()
     get_model()
     Base.metadata.create_all(bind=engine)
     migrate_user_security_fields()

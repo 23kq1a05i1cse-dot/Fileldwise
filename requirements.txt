@@ -9,6 +9,7 @@ python-multipart
 uvicorn[standard]
 sqlalchemy
 pymysql
+cryptography
 python-dotenv
 httpx
 websockets>=14
