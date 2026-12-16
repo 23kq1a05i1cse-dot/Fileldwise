@@ -119,10 +119,20 @@ def _database_connect_args(database_url: str | None = None) -> dict:
             if not ca_path.is_absolute():
                 ca_path = PROJECT_ROOT / ca_path
             if not ca_path.is_file():
-                raise RuntimeError(
-                    "The MySQL CA certificate file was not found. Configure MYSQL_SSL_CA "
-                    "or include backend/certs/ca.pem in the deployment."
-                )
+                if (
+                    _is_production_environment()
+                    and ca_path != DEFAULT_MYSQL_CA_PATH
+                    and DEFAULT_MYSQL_CA_PATH.is_file()
+                ):
+                    logger.warning(
+                        "MYSQL_SSL_CA path was unavailable; using the bundled project CA."
+                    )
+                    ca_path = DEFAULT_MYSQL_CA_PATH
+                else:
+                    raise RuntimeError(
+                        "The MySQL CA certificate file was not found. Configure MYSQL_SSL_CA "
+                        "or include backend/certs/ca.pem in the deployment."
+                    )
             context = ssl.create_default_context(cafile=str(ca_path))
         return {"ssl": context}
     if _is_production_environment():

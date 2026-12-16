@@ -161,6 +161,28 @@ class DatabaseConnectionConfigTests(unittest.TestCase):
             cafile=str(Path("C:/fieldwise/backend/certs/ca.pem"))
         )
 
+    def test_production_uses_project_ca_when_configured_path_is_missing(self):
+        ssl_context = object()
+        default_ca_path = Path("C:/fieldwise/backend/certs/ca.pem")
+        with (
+            patch.dict(
+                os.environ,
+                {"RENDER": "true", "MYSQL_SSL_CA": "/etc/secrets/ca.pem"},
+                clear=True,
+            ),
+            patch("backend.database.DEFAULT_MYSQL_CA_PATH", default_ca_path),
+            patch("backend.database.Path.is_file", side_effect=[False, True]),
+            patch(
+                "backend.database.ssl.create_default_context",
+                return_value=ssl_context,
+            ) as create_context,
+            self.assertLogs("backend.database", level="WARNING") as captured,
+        ):
+            self.assertEqual(_database_connect_args(), {"ssl": ssl_context})
+
+        self.assertIn("using the bundled project CA", "\n".join(captured.output))
+        create_context.assert_called_once_with(cafile=str(default_ca_path))
+
     def test_ca_pem_is_loaded_as_a_verified_ssl_context(self):
         ca_pem = "-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----"
         ssl_context = object()
