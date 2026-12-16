@@ -180,6 +180,10 @@ def _secure_cookie() -> bool:
     return os.getenv("COOKIE_SECURE", "true").lower() == "true"
 
 
+def _session_cookie_samesite() -> str:
+    return "none" if _secure_cookie() else "lax"
+
+
 def _set_session_cookie(
     response: Response,
     user_id: int,
@@ -191,7 +195,7 @@ def _set_session_cookie(
         max_age=SESSION_MAX_AGE,
         httponly=True,
         secure=_secure_cookie(),
-        samesite="lax",
+        samesite=_session_cookie_samesite(),
         path="/",
     )
 
@@ -284,7 +288,7 @@ def logout(response: Response):
         key=SESSION_COOKIE,
         httponly=True,
         secure=_secure_cookie(),
-        samesite="lax",
+        samesite=_session_cookie_samesite(),
         path="/",
     )
 

@@ -18,7 +18,7 @@ from backend.database import (
     migrate_user_profiles,
     migrate_user_security_fields,
 )
-from backend.main import _secure_cookie, app
+from backend.main import _secure_cookie, _session_cookie_samesite, app
 from backend.models import PasswordResetToken, PredictionHistory, User, UserProfile
 
 
@@ -38,8 +38,10 @@ class AuthPrimitiveTests(unittest.TestCase):
     def test_session_cookie_is_secure_by_default_and_can_be_disabled_for_local_http(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertTrue(_secure_cookie())
+            self.assertEqual(_session_cookie_samesite(), "none")
         with patch.dict(os.environ, {"COOKIE_SECURE": "false"}, clear=True):
             self.assertFalse(_secure_cookie())
+            self.assertEqual(_session_cookie_samesite(), "lax")
 
     def test_password_hash_verifies_only_the_original_password(self):
         stored_hash = hash_password("a-longer-farmer-passphrase")
@@ -163,7 +165,7 @@ class AuthRouteTests(unittest.TestCase):
             "http://localhost:5174",
         )
 
-    def test_registration_cookie_is_secure_by_default(self):
+    def test_registration_and_logout_cookies_support_cross_site_production(self):
         with patch.dict(os.environ, {}, clear=True):
             response = self.client.post(
                 "/api/auth/register",
@@ -173,7 +175,33 @@ class AuthRouteTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 201)
-        self.assertIn("secure", response.headers["set-cookie"].lower())
+        set_cookie = response.headers["set-cookie"].lower()
+        self.assertIn("httponly", set_cookie)
+        self.assertIn("secure", set_cookie)
+        self.assertIn("samesite=none", set_cookie)
+
+        with patch.dict(os.environ, {}, clear=True):
+            logout = self.client.post("/api/auth/logout")
+
+        self.assertEqual(logout.status_code, 204)
+        logout_cookie = logout.headers["set-cookie"].lower()
+        self.assertIn("secure", logout_cookie)
+        self.assertIn("samesite=none", logout_cookie)
+
+    def test_local_http_registration_cookie_uses_lax_without_secure(self):
+        with patch.dict(os.environ, {"COOKIE_SECURE": "false"}, clear=True):
+            response = self.client.post(
+                "/api/auth/register",
+                json=registration_data(
+                    "local-cookie@example.com", "a-longer-farmer-passphrase"
+                ),
+            )
+
+        self.assertEqual(response.status_code, 201)
+        set_cookie = response.headers["set-cookie"].lower()
+        self.assertIn("httponly", set_cookie)
+        self.assertIn("samesite=lax", set_cookie)
+        self.assertNotIn("; secure", set_cookie)
 
     def test_registration_persists_profile_and_allows_login_but_rejects_duplicate_email(self):
         password = "a-longer-farmer-passphrase"
