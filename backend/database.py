@@ -1,6 +1,7 @@
+import logging
 import os
 import ssl
-import logging
+from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import URL, create_engine, inspect, text
@@ -10,6 +11,8 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 
 logger = logging.getLogger(__name__)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MYSQL_CA_PATH = PROJECT_ROOT / "backend" / "certs" / "ca.pem"
 
 
 def _is_production_environment() -> bool:
@@ -105,11 +108,22 @@ def _database_connect_args(database_url: str | None = None) -> dict:
             raise RuntimeError("DATABASE_URL must be a valid MySQL connection URL.") from exc
         ssl_mode = _ssl_mode_from_url(url)
 
+    if not ca and _is_production_environment():
+        ca = str(DEFAULT_MYSQL_CA_PATH)
+
     if ca:
         if "-----BEGIN CERTIFICATE-----" in ca:
             context = ssl.create_default_context(cadata=ca)
         else:
-            context = ssl.create_default_context(cafile=ca)
+            ca_path = Path(ca)
+            if not ca_path.is_absolute():
+                ca_path = PROJECT_ROOT / ca_path
+            if not ca_path.is_file():
+                raise RuntimeError(
+                    "The MySQL CA certificate file was not found. Configure MYSQL_SSL_CA "
+                    "or include backend/certs/ca.pem in the deployment."
+                )
+            context = ssl.create_default_context(cafile=str(ca_path))
         return {"ssl": context}
     if _is_production_environment():
         raise RuntimeError(

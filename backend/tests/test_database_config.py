@@ -1,11 +1,16 @@
 import os
+import ssl
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import make_url
 from sqlalchemy.exc import SQLAlchemyError
+from cryptography import x509
+from cryptography.x509.oid import ExtensionOID
 
 from backend.database import (
+    DEFAULT_MYSQL_CA_PATH,
     _database_connect_args,
     _database_url,
     _load_local_environment,
@@ -105,17 +110,56 @@ class DatabaseConnectionConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(_database_connect_args(), {})
 
+    def test_project_ca_exists_and_is_a_verified_ca_certificate(self):
+        certificate = x509.load_pem_x509_certificate(
+            DEFAULT_MYSQL_CA_PATH.read_bytes()
+        )
+        constraints = certificate.extensions.get_extension_for_oid(
+            ExtensionOID.BASIC_CONSTRAINTS
+        ).value
+
+        self.assertTrue(DEFAULT_MYSQL_CA_PATH.is_file())
+        self.assertTrue(constraints.ca)
+        context = ssl.create_default_context(cafile=str(DEFAULT_MYSQL_CA_PATH))
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
     def test_ca_path_enables_verified_tls(self):
-        ca_path = "C:/certs/mysql-ca.pem"
+        ca_path = "backend/certs/ca.pem"
         ssl_context = object()
-        with patch.dict(os.environ, {"MYSQL_SSL_CA": ca_path}, clear=True):
-            with patch(
+        project_root = Path("C:/fieldwise")
+        with (
+            patch.dict(os.environ, {"MYSQL_SSL_CA": ca_path}, clear=True),
+            patch("backend.database.PROJECT_ROOT", project_root),
+            patch("backend.database.Path.is_file", return_value=True),
+            patch(
                 "backend.database.ssl.create_default_context",
                 return_value=ssl_context,
-            ) as create_context:
-                self.assertEqual(_database_connect_args(), {"ssl": ssl_context})
+            ) as create_context,
+        ):
+            self.assertEqual(_database_connect_args(), {"ssl": ssl_context})
 
-        create_context.assert_called_once_with(cafile=ca_path)
+        create_context.assert_called_once_with(
+            cafile=str(Path("C:/fieldwise/backend/certs/ca.pem"))
+        )
+
+    def test_production_uses_project_ca_fallback_when_env_missing(self):
+        ssl_context = object()
+        ca_path = "C:/fieldwise/backend/certs/ca.pem"
+        with (
+            patch.dict(os.environ, {"RENDER": "true"}, clear=True),
+            patch("backend.database.DEFAULT_MYSQL_CA_PATH", ca_path),
+            patch("backend.database.Path.is_file", return_value=True),
+            patch(
+                "backend.database.ssl.create_default_context",
+                return_value=ssl_context,
+            ) as create_context,
+        ):
+            self.assertEqual(_database_connect_args(), {"ssl": ssl_context})
+
+        create_context.assert_called_once_with(
+            cafile=str(Path("C:/fieldwise/backend/certs/ca.pem"))
+        )
 
     def test_ca_pem_is_loaded_as_a_verified_ssl_context(self):
         ca_pem = "-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----"
@@ -145,7 +189,7 @@ class DatabaseConnectionConfigTests(unittest.TestCase):
             os.environ,
             {"DATABASE_URL": connection_url, "MYSQL_SSL_CA": ca_path},
             clear=True,
-        ):
+        ), patch("backend.database.Path.is_file", return_value=True):
             url = _database_url()
             with patch(
                 "backend.database.ssl.create_default_context",
@@ -155,11 +199,20 @@ class DatabaseConnectionConfigTests(unittest.TestCase):
 
         self.assertNotIn("ssl-mode", url.query)
         self.assertEqual(connect_args, {"ssl": ssl_context})
-        create_context.assert_called_once_with(cafile=ca_path)
+        create_context.assert_called_once_with(
+            cafile=str(Path("C:/certs/aiven-ca.pem"))
+        )
 
-    def test_production_requires_mysql_ca_certificate(self):
-        with patch.dict(os.environ, {"RENDER": "true"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "MYSQL_SSL_CA is required"):
+    def test_production_requires_ca_when_default_certificate_is_missing(self):
+        with (
+            patch.dict(os.environ, {"RENDER": "true"}, clear=True),
+            patch(
+                "backend.database.DEFAULT_MYSQL_CA_PATH",
+                Path("C:/fieldwise/backend/certs/ca.pem"),
+            ),
+            patch("backend.database.Path.is_file", return_value=False),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "CA certificate file was not found"):
                 _database_connect_args()
 
     def test_database_startup_diagnostics_hide_credentials(self):
