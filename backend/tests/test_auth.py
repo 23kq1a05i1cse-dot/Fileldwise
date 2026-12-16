@@ -406,6 +406,61 @@ class AuthRouteTests(unittest.TestCase):
         )
         self.assertEqual(ordinary_user.get("/api/admin/analytics").status_code, 403)
 
+    def test_public_analytics_returns_only_aggregate_prediction_data(self):
+        with self.session_factory() as db:
+            db.add_all(
+                [
+                    PredictionHistory(
+                        nitrogen=90,
+                        phosphorus=42,
+                        potassium=43,
+                        temperature=25,
+                        humidity=60,
+                        ph=6.5,
+                        rainfall=100,
+                        recommended_crop="rice",
+                        confidence=0.8,
+                    ),
+                    PredictionHistory(
+                        nitrogen=80,
+                        phosphorus=35,
+                        potassium=40,
+                        temperature=24,
+                        humidity=55,
+                        ph=6.2,
+                        rainfall=90,
+                        recommended_crop="rice",
+                        confidence=0.75,
+                    ),
+                    PredictionHistory(
+                        nitrogen=75,
+                        phosphorus=30,
+                        potassium=35,
+                        temperature=23,
+                        humidity=50,
+                        ph=6.0,
+                        rainfall=80,
+                        recommended_crop="maize",
+                        confidence=0.7,
+                    ),
+                ]
+            )
+            db.commit()
+
+        response = self.client.get("/api/public/analytics")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "total_predictions": 3,
+                "top_crops": [
+                    {"crop": "rice", "count": 2},
+                    {"crop": "maize", "count": 1},
+                ],
+            },
+        )
+
     def test_admin_can_deactivate_accounts_but_cannot_lock_out_last_admin(self):
         self.client.post(
             "/api/auth/register",

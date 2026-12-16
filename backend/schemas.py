@@ -150,6 +150,16 @@ class AdminTopCrop(BaseModel):
     count: int
 
 
+class PublicCropCount(BaseModel):
+    crop: str
+    count: int
+
+
+class PublicAnalyticsResponse(BaseModel):
+    total_predictions: int
+    top_crops: list[PublicCropCount]
+
+
 class AdminRecentAccount(BaseModel):
     id: int
     email: str

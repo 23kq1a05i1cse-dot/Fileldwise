@@ -91,6 +91,8 @@ from .schemas import (
     ProfileActivity,
     ProfileResponse,
     ProfileUpdate,
+    PublicAnalyticsResponse,
+    PublicCropCount,
     RegisterRequest,
     SarvamSpeechRequest,
     SeasonResponse,
@@ -290,6 +292,32 @@ def _admin_user_response(
         role=user.role,
         is_active=user.is_active,
         created_at=user.created_at,
+    )
+
+
+@app.get("/api/public/analytics", response_model=PublicAnalyticsResponse)
+def get_public_analytics(db: Session = Depends(get_db)):
+    total_predictions = db.scalar(
+        select(func.count(PredictionHistory.id))
+    ) or 0
+    top_crops = db.execute(
+        select(
+            PredictionHistory.recommended_crop,
+            func.count(PredictionHistory.id),
+        )
+        .group_by(PredictionHistory.recommended_crop)
+        .order_by(
+            func.count(PredictionHistory.id).desc(),
+            PredictionHistory.recommended_crop.asc(),
+        )
+        .limit(5)
+    ).all()
+    return PublicAnalyticsResponse(
+        total_predictions=total_predictions,
+        top_crops=[
+            PublicCropCount(crop=crop, count=int(count))
+            for crop, count in top_crops
+        ],
     )
 
 

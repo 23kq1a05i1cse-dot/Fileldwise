@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowDown,
@@ -25,6 +25,7 @@ import {
 import { cropCatalog } from "./cropCatalog.js";
 import { getCropImageSrc } from "./cropImages.js";
 import { AnimatedNumber, ScrollReveal as Reveal } from "./Motion.jsx";
+import { api } from "./api.js";
 
 function SiteIcon({ icon: Icon, size = 20 }) {
   return <Icon className="app-icon" size={size} strokeWidth={1.8} aria-hidden="true" focusable="false" />;
@@ -129,7 +130,20 @@ export function WelcomePage({ onStart }) {
 
 export function PublicLandingPage({ onNavigate }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [publicAnalytics, setPublicAnalytics] = useState(null);
+  const [analyticsError, setAnalyticsError] = useState("");
   const reduceMotion = useReducedMotion();
+  useEffect(() => {
+    let active = true;
+    api.get("/public/analytics")
+      .then(({ data }) => {
+        if (active) setPublicAnalytics(data);
+      })
+      .catch(() => {
+        if (active) setAnalyticsError("Analytics are temporarily unavailable.");
+      });
+    return () => { active = false; };
+  }, []);
   const navItems = [
     ["Home", "public-home"],
     ["Features", "features"],
@@ -288,18 +302,40 @@ export function PublicLandingPage({ onNavigate }) {
 
         <Reveal as="section" className="public-section public-analytics-section" id="analytics">
           <div className="public-analytics-copy">
-            <span className="public-eyebrow">YOUR FIELDWISE ANALYTICS</span>
-            <h2 className="glow-heading">Visualize your<br /><em>saved history.</em></h2>
-            <p>Explore crop mix, activity and input comparisons from your saved records—never sample data.</p>
-            <button className="public-inline-link" type="button" onClick={() => onNavigate("login")}>Sign in to your analytics <SiteIcon icon={ArrowRight} size={16} /></button>
+            <span className="public-eyebrow">FIELDWISE ANALYTICS</span>
+            <h2 className="glow-heading">Explore real<br /><em>crop trends.</em></h2>
+            <p>See aggregate crop mix and prediction totals from saved records—never sample data.</p>
+            <button className="public-inline-link" type="button" onClick={() => onNavigate("login")}>Sign in for personal analytics <SiteIcon icon={ArrowRight} size={16} /></button>
           </div>
-          <div className="public-chart-preview glow-frame" aria-label="Saved-record analytics appear after you save recommendations">
-            <div className="public-chart-top"><span><SiteIcon icon={BarChart3} size={18} /> RECORD-BASED ANALYTICS</span></div>
-            <div className="public-chart-empty">
-              <SiteIcon icon={Database} size={22} />
-              <strong>Your saved recommendations will appear here</strong>
-              <span>Make a prediction to start your analytics.</span>
-            </div>
+          <div className="public-chart-preview glow-frame" aria-label="Aggregate analytics from saved recommendations">
+            <div className="public-chart-top"><span><SiteIcon icon={BarChart3} size={18} /> ALL SAVED PREDICTIONS</span></div>
+            {analyticsError
+              ? <div className="public-chart-empty" role="status">{analyticsError}</div>
+              : !publicAnalytics
+                ? <div className="public-chart-empty" role="status">Loading saved recommendation analytics…</div>
+                : publicAnalytics.total_predictions === 0
+                  ? <div className="public-chart-empty">
+                    <SiteIcon icon={Database} size={22} />
+                    <strong>No saved recommendations yet</strong>
+                    <span>Recommendations will appear here after the first prediction.</span>
+                  </div>
+                  : <div className="public-chart-data">
+                    <div className="public-chart-total">
+                      <strong>{publicAnalytics.total_predictions.toLocaleString()}</strong>
+                      <span>saved recommendations</span>
+                    </div>
+                    <div className="public-crop-bars" aria-label="Most recommended crops">
+                      {publicAnalytics.top_crops.map(({ crop, count }) => (
+                        <div className="public-crop-bar-row" key={crop}>
+                          <div><span>{crop.replaceAll("_", " ")}</span><b>{count}</b></div>
+                          <span className="public-crop-bar-track">
+                            <i style={{ width: `${(count / publicAnalytics.top_crops[0].count) * 100}%` }} />
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <small>Aggregated totals across saved predictions; no personal records are shown.</small>
+                  </div>}
           </div>
         </Reveal>
 
