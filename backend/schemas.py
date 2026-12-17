@@ -541,6 +541,8 @@ class WeatherResponse(BaseModel):
     source: str
     precipitation_note: str
     recent_precipitation_note: str
+    cache_status: Literal["live", "cached", "stale"] = "live"
+    cached_at: datetime | None = None
 
 
 class SeasonResponse(BaseModel):

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { API_BASE_URL, api } from "./api.js";
+import { API_BASE_URL, api, getWeather } from "./api.js";
 import { CROP_FALLBACK_IMAGE, getCropImageSrc } from "./cropImages.js";
 import { cropCatalog } from "./cropCatalog.js";
 import { AuthPage, PublicLandingPage, WelcomePage } from "./PublicPages.jsx";
@@ -7,7 +7,11 @@ import ProfilePage from "./ProfilePage.jsx";
 import FieldwiseChatbot from "./Chatbot.jsx";
 import GeminiRecommendationTools from "./GeminiRecommendationTools.jsx";
 import { resolveVoiceNavigationTarget } from "./voiceCommands.js";
-import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
+import {
+  geographicLabelsMatch,
+  weatherDescription,
+  weatherFreshnessLabel,
+} from "./weatherUtils.js";
 import {
   AnimatePresence,
   motion,
@@ -572,12 +576,9 @@ export default function App() {
     }
     const [weatherResult, seasonResult] = await Promise.all([
       hasCoordinates
-        ? api.get("/weather", {
-            params: {
-              latitude: photoLocation.latitude,
-              longitude: photoLocation.longitude,
-            },
-          }).then(({ data }) => ({ data })).catch((requestError) => ({ requestError }))
+        ? getWeather(photoLocation.latitude, photoLocation.longitude)
+            .then((data) => ({ data }))
+            .catch((requestError) => ({ requestError }))
         : Promise.resolve({ data: null }),
       photoLocation.state
         ? detectPhotoSeason(photoLocation.state)
@@ -751,12 +752,12 @@ export default function App() {
   async function loadWeatherAt(latitude, longitude) {
     setWeatherLoading(true);
     setWeather(null);
+    if (useWeatherInputs) {
+      setForm((current) => ({ ...current, temperature: "", humidity: "" }));
+    }
     setUseWeatherInputs(false);
-    setForm((current) => ({ ...current, temperature: "", humidity: "" }));
     try {
-      const { data } = await api.get("/weather", {
-        params: { latitude, longitude },
-      });
+      const data = await getWeather(latitude, longitude);
       setWeather(data);
       return "";
     } catch (requestError) {
@@ -1552,7 +1553,7 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
           <Reveal as="section" className="overview-feature-grid">
             <article className="overview-panel weather-panel glow-frame">
               <div className="panel-heading"><div><span className="panel-eyebrow">LOCAL WEATHER</span><h2>{weatherSnapshot ? (weatherSnapshot.weather_code != null ? weatherDescription(weatherSnapshot.weather_code) : "Weather context") : "Weather at your field"}</h2></div><span className="weather-sun"><AppIcon icon={CloudSun} size={22} /></span></div>
-              <p className="panel-location">{liveLocation || savedLocation || "Location not selected"}{weatherSnapshot && <span>{isLiveWeather ? " · Live lookup" : " · Latest saved reading"}</span>}</p>
+              <p className="panel-location">{liveLocation || savedLocation || "Location not selected"}{weatherSnapshot && <span>{isLiveWeather ? ` · ${weatherFreshnessLabel(weatherSnapshot)}` : " · Latest saved reading"}</span>}</p>
               {weatherSnapshot ? <div className="overview-weather-values">
                 <div><small><AppIcon icon={Thermometer} size={13} /> TEMPERATURE</small><b>{(weatherSnapshot.temperature_2m ?? weatherSnapshot.weather_temperature_2m) == null ? "—" : `${weatherSnapshot.temperature_2m ?? weatherSnapshot.weather_temperature_2m}°`}</b><span>°C</span></div>
                 <div><small><AppIcon icon={Droplets} size={13} /> HUMIDITY</small><b>{(weatherSnapshot.relative_humidity_2m ?? weatherSnapshot.weather_relative_humidity) == null ? "—" : `${weatherSnapshot.relative_humidity_2m ?? weatherSnapshot.weather_relative_humidity}%`}</b><span>Relative</span></div>
@@ -1967,7 +1968,7 @@ function RecommendationPage({
         <div className="form-section-title section-gap"><span className="glow-badge">02</span><AppIcon className="form-section-icon" icon={CloudSun} size={19} /><div><b>Weather</b><small>Current conditions and daily forecast.</small></div></div>
         <div className="weather-toolbar"><motion.button className="button button-outline" type="button" onClick={onFetchWeather} disabled={weatherLoading || location.latitude == null} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={CloudSun} size={17} />{weatherLoading ? "Fetching…" : "Fetch weather"}</motion.button>
           {!weather && <span>{location.latitude == null ? "Choose a location to fetch weather." : "Weather not loaded; enter climate values below."}</span>}
-          {weather && <span className="weather-source">Live estimate · Open-Meteo</span>}
+          {weather && <span className="weather-source">{weatherFreshnessLabel(weather)} · Open-Meteo</span>}
         </div>
         {weather && <div className="weather-grid">
           <WeatherValue label="Temperature" value={weather.temperature_2m == null ? "Unavailable" : `${weather.temperature_2m} °C`} detail={`Current · ${weather.current_time}`} />

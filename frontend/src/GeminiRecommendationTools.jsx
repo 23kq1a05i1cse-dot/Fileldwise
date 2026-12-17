@@ -23,7 +23,11 @@ import {
   X,
 } from "lucide-react";
 import "./gemini-tools.css";
-import { geographicLabelsMatch, weatherDescription } from "./weatherUtils.js";
+import {
+  geographicLabelsMatch,
+  weatherDescription,
+  weatherFreshnessLabel,
+} from "./weatherUtils.js";
 import { API_BASE_URL } from "./api.js";
 const PARAMETER_FIELDS = [
   ["N", "Nitrogen (N)", "0–140"],
@@ -230,6 +234,11 @@ export default function GeminiRecommendationTools({
 
     const values = { ...baseValues };
     const sources = { ...baseSources };
+    const weatherSource = context.weather?.cache_status === "stale"
+      ? "Open-Meteo cached (provider rate-limited)"
+      : context.weather?.cache_status === "cached"
+        ? "Open-Meteo cached"
+        : "Open-Meteo current";
     for (const key of ["temperature", "humidity", "rainfall"]) {
       if (sources[key]?.startsWith("Open-Meteo")) {
         values[key] = null;
@@ -238,9 +247,9 @@ export default function GeminiRecommendationTools({
     }
 
     const weatherValues = [
-      ["temperature", context.weather?.temperature_2m, "Open-Meteo current"],
-      ["humidity", context.weather?.relative_humidity_2m, "Open-Meteo current"],
-      ["rainfall", context.weather?.recent_precipitation_30d_mm, "Open-Meteo prior 30 days"],
+      ["temperature", context.weather?.temperature_2m, weatherSource],
+      ["humidity", context.weather?.relative_humidity_2m, weatherSource],
+      ["rainfall", context.weather?.recent_precipitation_30d_mm, `${weatherSource} · prior 30 days`],
     ];
     const weatherWarnings = [];
     for (const [key, weatherValue, source] of weatherValues) {
@@ -710,27 +719,27 @@ export default function GeminiRecommendationTools({
                 <article>
                   <span><Cloud size={14} />Current condition</span>
                   <b>{weatherDescription(photoWeather?.weather_code)}</b>
-                  <small>{photoWeather?.current_time ? `Live · ${photoWeather.current_time}` : "Live weather unavailable"}</small>
+                  <small>{photoWeather?.current_time ? `${weatherFreshnessLabel(photoWeather)} · ${photoWeather.current_time}` : "Weather unavailable"}</small>
                 </article>
                 <article>
                   <span><Thermometer size={14} />Current temperature</span>
                   <b>{photoWeather?.temperature_2m == null ? "Unavailable" : `${photoWeather.temperature_2m} °C`}</b>
-                  <small>Open-Meteo live value</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · Open-Meteo</small>
                 </article>
                 <article>
                   <span><Droplets size={14} />Current humidity</span>
                   <b>{photoWeather?.relative_humidity_2m == null ? "Unavailable" : `${photoWeather.relative_humidity_2m} %`}</b>
-                  <small>Open-Meteo live value</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · Open-Meteo</small>
                 </article>
                 <article>
                   <span><Wind size={14} />Wind speed</span>
                   <b>{photoWeather?.wind_speed_10m == null ? "Unavailable" : `${photoWeather.wind_speed_10m} m/s`}</b>
-                  <small>At 10 m · Open-Meteo</small>
+                  <small>At 10 m · {weatherFreshnessLabel(photoWeather)}</small>
                 </article>
                 <article>
                   <span><CloudRain size={14} />Current rain</span>
                   <b>{photoWeather?.current_rain_mm == null ? "Unavailable" : `${photoWeather.current_rain_mm} mm`}</b>
-                  <small>Previous hour · Open-Meteo</small>
+                  <small>Previous hour · {weatherFreshnessLabel(photoWeather)}</small>
                 </article>
                 <article>
                   <span><CloudRain size={14} />Recent rainfall</span>
@@ -744,7 +753,7 @@ export default function GeminiRecommendationTools({
                 </article>
               </div>
               <p className="gemini-weather-note">
-                Live weather is shown separately from report measurements. Only missing model fields may be filled; recent rainfall is not a seasonal total.
+                {weatherFreshnessLabel(photoWeather)} is shown separately from report measurements. Only missing model fields may be filled; recent rainfall is not a seasonal total.
               </p>
               <div className="gemini-photo-season">
                 <label htmlFor="photo-season"><Wheat size={15} /><span>Season</span><small>{photoSeasonSource || "Choose or detect"}</small></label>

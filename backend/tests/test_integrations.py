@@ -1,5 +1,9 @@
 import unittest
-from datetime import date, timedelta
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from email.utils import format_datetime
+from threading import Event
 from urllib.error import HTTPError
 from unittest.mock import MagicMock, Mock, patch
 
@@ -12,9 +16,10 @@ from backend.main import get_history_record
 from backend.models import PredictionHistory, User
 from backend.seasons import detect_season
 from backend.services import FEATURES, predict_crop
+from backend import weather as weather_module
 from backend.weather import (
+    _WeatherCacheEntry,
     _cached_search_locations,
-    _cached_weather,
     _get_json_payload,
     _search_nominatim,
     get_weather,
@@ -26,7 +31,13 @@ from backend.weather import (
 class WeatherIntegrationTests(unittest.TestCase):
     def setUp(self):
         _cached_search_locations.cache_clear()
-        _cached_weather.cache_clear()
+        with weather_module._weather_cache_lock:
+            weather_module._weather_cache.clear()
+            weather_module._weather_inflight.clear()
+            weather_module._weather_429_failures = 0
+            weather_module._weather_retry_after_monotonic = 0.0
+            for key in weather_module._weather_metrics:
+                weather_module._weather_metrics[key] = 0
 
     def test_upstream_http_status_is_logged_and_transient_errors_are_retryable(self):
         for upstream_status, expected_status in ((429, 503), (503, 503), (403, 502)):
@@ -54,6 +65,24 @@ class WeatherIntegrationTests(unittest.TestCase):
                     self.assertIn("temporarily unavailable", raised.exception.detail)
                 else:
                     self.assertIn("rejected the request", raised.exception.detail)
+
+    def test_upstream_rate_limit_http_date_is_converted_to_retry_after_seconds(self):
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=120)
+        error = HTTPError(
+            "https://weather.example/",
+            429,
+            "rate limited",
+            {"Retry-After": format_datetime(retry_at, usegmt=True)},
+            None,
+        )
+
+        with patch("backend.weather.urlopen", side_effect=error):
+            with self.assertRaises(HTTPException) as raised:
+                _get_json_payload("https://weather.example/", "Open-Meteo")
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertGreaterEqual(int(raised.exception.headers["Retry-After"]), 1)
+        self.assertLessEqual(int(raised.exception.headers["Retry-After"]), 120)
 
     @patch("backend.weather.urlopen")
     def test_geocoding_request_uses_configured_application_identity(self, urlopen):
@@ -143,6 +172,8 @@ class WeatherIntegrationTests(unittest.TestCase):
         result = get_weather(12.3, 76.6)
 
         self.assertEqual(result["temperature_2m"], 25.0)
+        self.assertEqual(result["cache_status"], "live")
+        self.assertIsNotNone(result["cached_at"])
         self.assertEqual(result["relative_humidity_2m"], 70)
         self.assertEqual(result["weather_code"], 2)
         self.assertEqual(result["wind_speed_10m"], 12.5)
@@ -256,7 +287,6 @@ class WeatherIntegrationTests(unittest.TestCase):
 
     def test_weather_results_are_cached_by_nearby_coordinates(self):
         with (
-            patch("backend.weather.time.time", return_value=12345.0),
             patch(
                 "backend.weather._fetch_weather",
                 return_value={"source": "Open-Meteo", "temperature_2m": 24.0},
@@ -265,7 +295,11 @@ class WeatherIntegrationTests(unittest.TestCase):
             first = get_weather(12.345, 76.678)
             second = get_weather(12.346, 76.679)
 
-        self.assertEqual(first, second)
+        self.assertEqual(first["source"], second["source"])
+        self.assertEqual(first["temperature_2m"], second["temperature_2m"])
+        self.assertEqual(first["cache_status"], "live")
+        self.assertEqual(second["cache_status"], "cached")
+        self.assertEqual(first["cached_at"], second["cached_at"])
         fetch_weather.assert_called_once_with(12.35, 76.68)
 
     @patch("backend.weather._get_nominatim_payload")
@@ -375,6 +409,119 @@ class WeatherIntegrationTests(unittest.TestCase):
             raised.exception.detail,
             "Weather information is unavailable for this location.",
         )
+
+    @patch("backend.weather._fetch_weather")
+    def test_weather_cache_reuses_results_for_twenty_minutes(self, fetch_weather):
+        fetch_weather.return_value = {"source": "Open-Meteo", "temperature_2m": 21.0}
+
+        with patch("backend.weather.time.monotonic", side_effect=[100.0, 100.0, 200.0]):
+            first = get_weather(12.345, 76.654)
+            second = get_weather(12.346, 76.653)
+
+        fetch_weather.assert_called_once_with(12.35, 76.65)
+        self.assertEqual(first["cache_status"], "live")
+        self.assertEqual(second["cache_status"], "cached")
+        self.assertEqual(second["temperature_2m"], 21.0)
+
+    def test_stale_weather_is_served_during_rate_limit_and_honors_retry_after(self):
+        key = (12.3, 76.6)
+        old_entry = _WeatherCacheEntry(
+            data={"source": "Open-Meteo", "temperature_2m": 18.0},
+            fetched_monotonic=time.monotonic() - weather_module.WEATHER_CACHE_TTL_SECONDS - 60,
+            cached_at=datetime.now(timezone.utc) - timedelta(minutes=21),
+        )
+        with weather_module._weather_cache_lock:
+            weather_module._weather_cache[key] = old_entry
+
+        upstream_error = HTTPError(
+            "https://weather.example/",
+            429,
+            "rate limited",
+            {"Retry-After": "120"},
+            None,
+        )
+
+        def rate_limited_fetch(*args):
+            self.assertEqual(args, key)
+            try:
+                raise upstream_error
+            except HTTPError as cause:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Open-Meteo is rate-limiting requests. Retry shortly.",
+                    headers={"Retry-After": "120"},
+                ) from cause
+
+        with patch("backend.weather._fetch_weather", side_effect=rate_limited_fetch) as fetch:
+            result = get_weather(*key)
+            cached_during_backoff = get_weather(*key)
+
+        self.assertEqual(result["cache_status"], "stale")
+        self.assertEqual(cached_during_backoff["cache_status"], "stale")
+        self.assertEqual(result["temperature_2m"], 18.0)
+        fetch.assert_called_once_with(*key)
+        self.assertGreaterEqual(
+            weather_module._weather_retry_after_monotonic - time.monotonic(), 119
+        )
+
+    def test_requests_during_rate_limit_use_bounded_exponential_cooldown(self):
+        upstream_error = HTTPError(
+            "https://weather.example/", 429, "rate limited", {}, None
+        )
+
+        def rate_limited_fetch(*args):
+            self.assertEqual(args, (12.3, 76.6))
+            try:
+                raise upstream_error
+            except HTTPError as cause:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Open-Meteo is rate-limiting requests. Retry shortly.",
+                ) from cause
+
+        with patch("backend.weather._fetch_weather", side_effect=rate_limited_fetch) as fetch:
+            with self.assertRaises(HTTPException) as first:
+                get_weather(12.3, 76.6)
+            with weather_module._weather_cache_lock:
+                weather_module._weather_retry_after_monotonic = 0.0
+            with self.assertRaises(HTTPException) as second:
+                get_weather(12.3, 76.6)
+            with self.assertRaises(HTTPException) as third:
+                get_weather(12.3, 76.6)
+
+        self.assertEqual(first.exception.headers["Retry-After"], "60")
+        self.assertEqual(second.exception.headers["Retry-After"], "120")
+        self.assertEqual(third.exception.headers["Retry-After"], "120")
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_simultaneous_same_location_requests_share_provider_call(self):
+        provider_started = Event()
+        release_provider = Event()
+
+        def slow_fetch(*args):
+            self.assertEqual(args, (12.3, 76.6))
+            provider_started.set()
+            self.assertTrue(release_provider.wait(timeout=3))
+            return {"source": "Open-Meteo", "temperature_2m": 22.0}
+
+        with patch("backend.weather._fetch_weather", side_effect=slow_fetch) as fetch:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                first = executor.submit(get_weather, 12.3, 76.6)
+                self.assertTrue(provider_started.wait(timeout=3))
+                second = executor.submit(get_weather, 12.3, 76.6)
+                deadline = time.time() + 3
+                while (
+                    weather_module._weather_metrics["inflight_waits"] == 0
+                    and time.time() < deadline
+                ):
+                    time.sleep(0.01)
+                release_provider.set()
+                first_result = first.result(timeout=3)
+                second_result = second.result(timeout=3)
+
+        fetch.assert_called_once_with(12.3, 76.6)
+        self.assertEqual(first_result["cache_status"], "live")
+        self.assertEqual(second_result["cache_status"], "cached")
 
 
 class SeasonCalendarTests(unittest.TestCase):

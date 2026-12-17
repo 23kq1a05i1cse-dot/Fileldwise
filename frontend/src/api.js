@@ -13,6 +13,21 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+const weatherRequestsInFlight = new Map();
+
+export function getWeather(latitude, longitude) {
+  const key = `${Number(latitude).toFixed(2)},${Number(longitude).toFixed(2)}`;
+  const existingRequest = weatherRequestsInFlight.get(key);
+  if (existingRequest) return existingRequest;
+
+  const request = api
+    .get("/weather", { params: { latitude, longitude } })
+    .then(({ data }) => data)
+    .finally(() => weatherRequestsInFlight.delete(key));
+  weatherRequestsInFlight.set(key, request);
+  return request;
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {

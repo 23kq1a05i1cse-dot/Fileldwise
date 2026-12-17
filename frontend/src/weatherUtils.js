@@ -20,3 +20,17 @@ export function geographicLabelsMatch(left, right) {
   const normalizedLeft = normalize(left);
   return normalizedLeft !== "" && normalizedLeft === normalize(right);
 }
+
+export function weatherFreshnessLabel(weather) {
+  if (!weather) return "Weather unavailable";
+  const freshness = weather.cache_status === "stale"
+    ? "Cached after provider rate limit"
+    : weather.cache_status === "cached"
+      ? "Cached weather"
+      : "Live weather";
+  if (weather.cache_status === "live" || !weather.cached_at) return freshness;
+
+  const cachedAt = new Date(weather.cached_at);
+  if (Number.isNaN(cachedAt.getTime())) return freshness;
+  return `${freshness} · updated ${cachedAt.toLocaleString()}`;
+}
