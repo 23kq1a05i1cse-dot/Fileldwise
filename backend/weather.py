@@ -4,6 +4,7 @@ import math
 import os
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -11,11 +12,17 @@ from email.utils import parsedate_to_datetime
 from functools import lru_cache
 from json import JSONDecodeError
 from threading import Lock
+from typing import Generator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from .database import SessionLocal, engine
+from .models import WeatherCache, WeatherProviderState
 
 
 logger = logging.getLogger(__name__)
@@ -45,12 +52,15 @@ RECENT_PRECIPITATION_NOTE = (
 _nominatim_lock = Lock()
 _last_nominatim_request_at = 0.0
 _nominatim_min_interval_seconds = 1.1
-WEATHER_CACHE_TTL_SECONDS = 20 * 60
+WEATHER_CACHE_TTL_SECONDS = 30 * 60
 WEATHER_STALE_MAX_AGE_SECONDS = 6 * 60 * 60
 WEATHER_BACKOFF_BASE_SECONDS = 60
 WEATHER_BACKOFF_MAX_SECONDS = 30 * 60
 WEATHER_CACHE_MAX_ENTRIES = 512
 WEATHER_INFLIGHT_WAIT_SECONDS = 20
+WEATHER_PROVIDER_LOCK_WAIT_SECONDS = 15
+WEATHER_PROVIDER_LOCK_NAME = "fieldwise_open_meteo_weather"
+WEATHER_PROVIDER_NAME = "open-meteo"
 
 
 @dataclass(frozen=True)
@@ -63,8 +73,7 @@ class _WeatherCacheEntry:
 _weather_cache: OrderedDict[tuple[float, float], _WeatherCacheEntry] = OrderedDict()
 _weather_inflight: dict[tuple[float, float], Future] = {}
 _weather_cache_lock = Lock()
-_weather_429_failures = 0
-_weather_retry_after_monotonic = 0.0
+_weather_provider_local_lock = Lock()
 _weather_metrics = {
     "requests": 0,
     "cache_hits": 0,
@@ -118,11 +127,208 @@ def _weather_stale_entry(key: tuple[float, float], now: float) -> _WeatherCacheE
     return entry
 
 
-def _log_weather_counts(event: str) -> None:
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _database_datetime(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _weather_cache_key(key: tuple[float, float]) -> str:
+    return f"{key[0]:.2f},{key[1]:.2f}"
+
+
+def _weather_storage_error(error: SQLAlchemyError) -> HTTPException:
+    logger.error(
+        "Shared weather storage is unavailable; reason=%s",
+        type(error).__name__,
+    )
+    return HTTPException(
+        status_code=503,
+        detail="Weather is temporarily unavailable. Enter climate values manually.",
+    )
+
+
+def _load_persistent_weather(
+    key: tuple[float, float], now_monotonic: float
+) -> _WeatherCacheEntry | None:
+    database_key = _weather_cache_key(key)
+    try:
+        with SessionLocal() as session:
+            record = session.get(WeatherCache, database_key)
+            if record is None:
+                return None
+            response_json = record.response_json
+            cached_at = record.cached_at
+            age_seconds = (_utc_now().replace(tzinfo=None) - cached_at).total_seconds()
+            if age_seconds > WEATHER_STALE_MAX_AGE_SECONDS:
+                session.delete(record)
+                session.commit()
+                return None
+            try:
+                data = json.loads(response_json)
+            except (JSONDecodeError, TypeError):
+                logger.error("Discarding unreadable shared weather cache entry.")
+                session.delete(record)
+                session.commit()
+                return None
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+
+    return _WeatherCacheEntry(
+        data=data,
+        fetched_monotonic=now_monotonic - max(0.0, age_seconds),
+        cached_at=cached_at.replace(tzinfo=timezone.utc),
+    )
+
+
+def _persist_weather_entry(
+    key: tuple[float, float], entry: _WeatherCacheEntry
+) -> None:
+    database_key = _weather_cache_key(key)
+    cached_at = _database_datetime(entry.cached_at)
+    try:
+        with SessionLocal() as session:
+            record = session.get(WeatherCache, database_key)
+            if record is None:
+                record = WeatherCache(cache_key=database_key)
+                session.add(record)
+            record.response_json = json.dumps(entry.data, default=str)
+            record.cached_at = cached_at
+            session.execute(
+                delete(WeatherCache).where(
+                    WeatherCache.cached_at
+                    < cached_at - timedelta(seconds=WEATHER_STALE_MAX_AGE_SECONDS)
+                )
+            )
+            excess_keys = session.scalars(
+                select(WeatherCache.cache_key)
+                .order_by(WeatherCache.cached_at.desc())
+                .offset(WEATHER_CACHE_MAX_ENTRIES)
+            ).all()
+            if excess_keys:
+                session.execute(
+                    delete(WeatherCache).where(
+                        WeatherCache.cache_key.in_(excess_keys)
+                    )
+                )
+            session.commit()
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+
+
+def _persistent_cooldown() -> tuple[int, int]:
+    try:
+        with SessionLocal() as session:
+            state = session.get(WeatherProviderState, WEATHER_PROVIDER_NAME)
+            if state is None or state.cooldown_until is None:
+                return 0, state.consecutive_429s if state is not None else 0
+            remaining = math.ceil(
+                (state.cooldown_until - _utc_now().replace(tzinfo=None)).total_seconds()
+            )
+            return max(0, remaining), state.consecutive_429s
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+
+
+def _persist_provider_cooldown(retry_after: int | None) -> tuple[int, int]:
+    try:
+        with SessionLocal() as session:
+            state = session.get(WeatherProviderState, WEATHER_PROVIDER_NAME)
+            failures = (state.consecutive_429s if state is not None else 0) + 1
+            delay = retry_after
+            if delay is None:
+                delay = min(
+                    WEATHER_BACKOFF_BASE_SECONDS * (2 ** min(failures - 1, 10)),
+                    WEATHER_BACKOFF_MAX_SECONDS,
+                )
+            cooldown_until = _database_datetime(_utc_now() + timedelta(seconds=delay))
+            if state is None:
+                state = WeatherProviderState(provider=WEATHER_PROVIDER_NAME)
+                session.add(state)
+            state.cooldown_until = cooldown_until
+            state.consecutive_429s = failures
+            state.updated_at = _database_datetime(_utc_now())
+            session.commit()
+            return delay, failures
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+
+
+def _clear_persistent_cooldown() -> None:
+    try:
+        with SessionLocal() as session:
+            state = session.get(WeatherProviderState, WEATHER_PROVIDER_NAME)
+            if state is None:
+                return
+            state.cooldown_until = None
+            state.consecutive_429s = 0
+            state.updated_at = _database_datetime(_utc_now())
+            session.commit()
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+
+
+@contextmanager
+def _shared_weather_provider_lock() -> Generator[bool, None, None]:
+    if engine.dialect.name not in {"mysql", "mariadb"}:
+        acquired = _weather_provider_local_lock.acquire(
+            timeout=WEATHER_PROVIDER_LOCK_WAIT_SECONDS
+        )
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                _weather_provider_local_lock.release()
+        return
+
+    connection = engine.connect()
+    acquired = False
+    try:
+        result = connection.execute(
+            text("SELECT GET_LOCK(:lock_name, :wait_seconds)"),
+            {
+                "lock_name": WEATHER_PROVIDER_LOCK_NAME,
+                "wait_seconds": WEATHER_PROVIDER_LOCK_WAIT_SECONDS,
+            },
+        ).scalar_one_or_none()
+        connection.commit()
+        acquired = result == 1
+        yield acquired
+    except SQLAlchemyError as error:
+        raise _weather_storage_error(error) from error
+    finally:
+        if acquired:
+            try:
+                connection.execute(
+                    text("SELECT RELEASE_LOCK(:lock_name)"),
+                    {"lock_name": WEATHER_PROVIDER_LOCK_NAME},
+                )
+                connection.commit()
+            except SQLAlchemyError as error:
+                logger.error(
+                    "Could not release shared weather provider lock; reason=%s",
+                    type(error).__name__,
+                )
+        connection.close()
+
+
+def _weather_unavailable(retry_after: int | None = None) -> HTTPException:
+    headers = {"Retry-After": str(retry_after)} if retry_after else None
+    return HTTPException(
+        status_code=503,
+        detail="Weather is temporarily unavailable from Open-Meteo. Enter climate values manually.",
+        headers=headers,
+    )
+
+
+def _log_weather_counts(event: str, source: str) -> None:
     logger.info(
-        "Weather %s: requests=%d cache_hits=%d inflight_waits=%d "
+        "Weather %s source=%s: requests=%d cache_hits=%d inflight_waits=%d "
         "provider_requests=%d provider_failures=%d",
         event,
+        source,
         _weather_metrics["requests"],
         _weather_metrics["cache_hits"],
         _weather_metrics["inflight_waits"],
@@ -193,6 +399,49 @@ def _get_json(url: str, provider: str = "Open-Meteo") -> dict:
             detail="Location or weather information is temporarily unavailable.",
         )
     return payload
+
+
+def _get_open_meteo_json(url: str, source: str) -> dict:
+    with _shared_weather_provider_lock() as acquired:
+        if not acquired:
+            raise _weather_unavailable(2)
+
+        retry_in, _ = _persistent_cooldown()
+        if retry_in > 0:
+            logger.info(
+                "Open-Meteo request skipped source=%s cooldown_seconds=%d",
+                source,
+                retry_in,
+            )
+            raise _weather_unavailable(retry_in)
+
+        with _weather_cache_lock:
+            _weather_metrics["provider_requests"] += 1
+            _log_weather_counts("provider request endpoint=geocoding", source)
+        try:
+            payload = _get_json(url)
+            logger.info("Open-Meteo provider success endpoint=geocoding source=%s", source)
+            return payload
+        except HTTPException as error:
+            upstream_error = _upstream_http_error(error)
+            with _weather_cache_lock:
+                _weather_metrics["provider_failures"] += 1
+                _log_weather_counts("provider failure endpoint=geocoding", source)
+            if upstream_error is None or upstream_error.code != 429:
+                raise
+
+            retry_after = _retry_after_seconds(
+                error.headers.get("Retry-After") if error.headers else None
+            )
+            retry_after, failures = _persist_provider_cooldown(retry_after)
+            logger.warning(
+                "Open-Meteo rate limit status=429 source=%s "
+                "retry_after_seconds=%d consecutive_429s=%d",
+                source,
+                retry_after,
+                failures,
+            )
+            raise _weather_unavailable(retry_after) from error
 
 
 def _get_nominatim_payload(url: str) -> dict | list:
@@ -281,7 +530,10 @@ def _cached_search_locations(query: str) -> list[dict]:
         }
     )
     try:
-        payload = _get_json(f"{GEOCODING_URL}?{params}")
+        payload = _get_open_meteo_json(
+            f"{GEOCODING_URL}?{params}",
+            source="location_search",
+        )
     except HTTPException as geocoding_error:
         try:
             return _search_nominatim(query)
@@ -379,10 +631,149 @@ def _search_nominatim(query: str) -> list[dict]:
     return results
 
 
-def get_weather(latitude: float, longitude: float) -> dict:
-    global _weather_429_failures, _weather_retry_after_monotonic
+def _remember_weather_entry(
+    key: tuple[float, float], entry: _WeatherCacheEntry
+) -> None:
+    with _weather_cache_lock:
+        _weather_cache[key] = entry
+        _weather_cache.move_to_end(key)
+        while len(_weather_cache) > WEATHER_CACHE_MAX_ENTRIES:
+            _weather_cache.popitem(last=False)
 
+
+def _cached_weather_result(
+    entry: _WeatherCacheEntry, source: str, cache_status: str
+) -> dict:
+    with _weather_cache_lock:
+        _weather_metrics["cache_hits"] += 1
+        _log_weather_counts(f"{cache_status} cache hit", source)
+    if cache_status == "stale":
+        age_minutes = int(
+            max(0.0, time.monotonic() - entry.fetched_monotonic) // 60
+        )
+        logger.warning(
+            "Serving stale weather source=%s age_minutes=%d",
+            source,
+            age_minutes,
+        )
+    return _weather_response(entry, cache_status)
+
+
+def _weather_from_shared_provider(
+    key: tuple[float, float], source: str
+) -> dict:
+    now = time.monotonic()
+    with _weather_cache_lock:
+        local_stale = _weather_stale_entry(key, now)
+
+    entry = _load_persistent_weather(key, now)
+    if entry is not None:
+        _remember_weather_entry(key, entry)
+        if time.monotonic() - entry.fetched_monotonic < WEATHER_CACHE_TTL_SECONDS:
+            return _cached_weather_result(entry, source, "cached")
+        local_stale = entry
+
+    retry_in, _ = _persistent_cooldown()
+    if retry_in > 0:
+        if local_stale is not None:
+            return _cached_weather_result(local_stale, source, "stale")
+        logger.warning(
+            "Weather provider cooldown active source=%s retry_after_seconds=%d",
+            source,
+            retry_in,
+        )
+        raise _weather_unavailable(retry_in)
+
+    with _shared_weather_provider_lock() as acquired:
+        if not acquired:
+            entry = _load_persistent_weather(key, time.monotonic())
+            if entry is not None:
+                _remember_weather_entry(key, entry)
+                age = time.monotonic() - entry.fetched_monotonic
+                if age < WEATHER_CACHE_TTL_SECONDS:
+                    return _cached_weather_result(entry, source, "cached")
+                local_stale = entry
+            retry_in, _ = _persistent_cooldown()
+            if local_stale is not None:
+                return _cached_weather_result(local_stale, source, "stale")
+            raise _weather_unavailable(retry_in or 2)
+
+        now = time.monotonic()
+        entry = _load_persistent_weather(key, now)
+        if entry is not None:
+            _remember_weather_entry(key, entry)
+            if now - entry.fetched_monotonic < WEATHER_CACHE_TTL_SECONDS:
+                return _cached_weather_result(entry, source, "cached")
+            local_stale = entry
+
+        retry_in, _ = _persistent_cooldown()
+        if retry_in > 0:
+            if local_stale is not None:
+                return _cached_weather_result(local_stale, source, "stale")
+            logger.warning(
+                "Weather provider cooldown active source=%s retry_after_seconds=%d",
+                source,
+                retry_in,
+            )
+            raise _weather_unavailable(retry_in)
+
+        with _weather_cache_lock:
+            _weather_metrics["provider_requests"] += 1
+            _log_weather_counts("provider request endpoint=forecast", source)
+        try:
+            data = _fetch_weather(*key)
+        except HTTPException as error:
+            upstream_error = _upstream_http_error(error)
+            with _weather_cache_lock:
+                _weather_metrics["provider_failures"] += 1
+                _log_weather_counts("provider failure endpoint=forecast", source)
+            if upstream_error is not None and upstream_error.code == 429:
+                retry_after = _retry_after_seconds(
+                    error.headers.get("Retry-After") if error.headers else None
+                )
+                retry_after, failures = _persist_provider_cooldown(retry_after)
+                logger.warning(
+                    "Open-Meteo rate limit status=429 source=%s "
+                    "retry_after_seconds=%d consecutive_429s=%d",
+                    source,
+                    retry_after,
+                    failures,
+                )
+                if local_stale is not None:
+                    return _cached_weather_result(local_stale, source, "stale")
+                raise _weather_unavailable(retry_after) from error
+
+            logger.warning(
+                "Weather provider failure status=%s source=%s reason=%s",
+                error.status_code,
+                source,
+                type(upstream_error).__name__ if upstream_error else "invalid_response",
+            )
+            if local_stale is not None:
+                return _cached_weather_result(local_stale, source, "stale")
+            raise
+
+        entry = _WeatherCacheEntry(
+            data=data,
+            fetched_monotonic=time.monotonic(),
+            cached_at=_utc_now(),
+        )
+        _persist_weather_entry(key, entry)
+        _clear_persistent_cooldown()
+        _remember_weather_entry(key, entry)
+        logger.info("Weather provider success source=%s", source)
+        return _weather_response(entry, "live")
+
+
+def get_weather(
+    latitude: float, longitude: float, source: str = "unknown"
+) -> dict:
     key = (round(latitude, 2), round(longitude, 2))
+    safe_source = "".join(
+        character
+        for character in source.lower()
+        if character.isalnum() or character in "_-"
+    )[:48] or "unknown"
     now = time.monotonic()
     owner = False
 
@@ -392,128 +783,39 @@ def get_weather(latitude: float, longitude: float) -> dict:
         if entry and now - entry.fetched_monotonic < WEATHER_CACHE_TTL_SECONDS:
             _weather_cache.move_to_end(key)
             _weather_metrics["cache_hits"] += 1
-            _log_weather_counts("cache hit")
+            _log_weather_counts("local cache hit", safe_source)
             return _weather_response(entry, "cached")
-
-        stale_entry = _weather_stale_entry(key, now)
-        retry_in = math.ceil(_weather_retry_after_monotonic - now)
-        if retry_in > 0:
-            if stale_entry is not None:
-                _weather_metrics["cache_hits"] += 1
-                _log_weather_counts("stale cache hit during provider backoff")
-                return _weather_response(stale_entry, "stale")
-            _log_weather_counts("provider backoff")
-            raise HTTPException(
-                status_code=503,
-                detail=f"Open-Meteo is rate-limiting requests. Retry in {retry_in} seconds.",
-                headers={"Retry-After": str(retry_in)},
-            )
-
         future = _weather_inflight.get(key)
         if future is None:
             future = Future()
             _weather_inflight[key] = future
-            _weather_metrics["provider_requests"] += 1
             owner = True
         else:
             _weather_metrics["inflight_waits"] += 1
-            _log_weather_counts("waiting for in-flight request")
+            _log_weather_counts("waiting for in-flight request", safe_source)
 
     if not owner:
         try:
             shared_result = future.result(timeout=WEATHER_INFLIGHT_WAIT_SECONDS)
-        except FutureTimeoutError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Weather request is still in progress. Retry shortly.",
-                headers={"Retry-After": "2"},
-            ) from exc
+        except FutureTimeoutError as error:
+            raise _weather_unavailable(2) from error
         result = dict(shared_result)
         if result.get("cache_status") == "live":
             result["cache_status"] = "cached"
         return result
 
     try:
-        data = _fetch_weather(*key)
-        entry = _WeatherCacheEntry(
-            data=data,
-            fetched_monotonic=time.monotonic(),
-            cached_at=datetime.now(timezone.utc),
-        )
-        with _weather_cache_lock:
-            _weather_cache[key] = entry
-            _weather_cache.move_to_end(key)
-            while len(_weather_cache) > WEATHER_CACHE_MAX_ENTRIES:
-                _weather_cache.popitem(last=False)
-            _weather_429_failures = 0
-            _weather_retry_after_monotonic = 0.0
-            _log_weather_counts("provider success")
-        result = _weather_response(entry, "live")
+        result = _weather_from_shared_provider(key, safe_source)
         future.set_result(result)
         return result
-    except HTTPException as error:
-        upstream_error = _upstream_http_error(error)
-        with _weather_cache_lock:
-            _weather_metrics["provider_failures"] += 1
-            retry_after = _retry_after_seconds(
-                error.headers.get("Retry-After") if error.headers else None
-            )
-            if upstream_error is not None and upstream_error.code == 429:
-                if retry_after is None:
-                    _weather_429_failures += 1
-                    retry_after = min(
-                        WEATHER_BACKOFF_BASE_SECONDS
-                        * (2 ** min(_weather_429_failures - 1, 10)),
-                        WEATHER_BACKOFF_MAX_SECONDS,
-                    )
-                else:
-                    _weather_429_failures = 0
-                _weather_retry_after_monotonic = (
-                    time.monotonic() + retry_after
-                )
-                error = HTTPException(
-                    status_code=503,
-                    detail=(
-                        "Open-Meteo is rate-limiting requests. "
-                        f"Retry in {retry_after} seconds."
-                    ),
-                    headers={"Retry-After": str(retry_after)},
-                )
-                logger.warning(
-                    "Open-Meteo rate limit status=429 retry_after_seconds=%d "
-                    "backoff_failures=%d",
-                    retry_after,
-                    _weather_429_failures,
-                )
-            else:
-                logger.warning(
-                    "Weather provider failure status=%s reason=%s",
-                    error.status_code,
-                    type(upstream_error).__name__ if upstream_error else "invalid_response",
-                )
-            stale_entry = _weather_stale_entry(key, time.monotonic())
-            _log_weather_counts("provider failure")
-
-        if stale_entry is not None:
-            stale_age_minutes = int(
-                (time.monotonic() - stale_entry.fetched_monotonic) // 60
-            )
-            logger.warning(
-                "Serving cached weather after provider failure; age_minutes=%d",
-                stale_age_minutes,
-            )
-            result = _weather_response(stale_entry, "stale")
-            future.set_result(result)
-            return result
-
-        future.set_exception(error)
-        raise error
     except Exception as error:
-        with _weather_cache_lock:
-            _weather_metrics["provider_failures"] += 1
-            _log_weather_counts("unexpected provider failure")
         future.set_exception(error)
-        logger.exception("Unexpected weather provider failure.")
+        if not isinstance(error, HTTPException):
+            logger.error(
+                "Unexpected weather request failure source=%s reason=%s",
+                safe_source,
+                type(error).__name__,
+            )
         raise
     finally:
         with _weather_cache_lock:

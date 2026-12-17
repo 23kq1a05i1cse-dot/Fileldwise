@@ -179,9 +179,10 @@ function friendlyError(error) {
 }
 
 function weatherFallbackMessage(detail) {
-  return detail
-    ? `${detail} Retry or enter climate values manually.`
-    : "Weather unavailable. Retry or enter climate values manually.";
+  if (!detail) return "Weather is unavailable; enter climate values manually.";
+  return detail.toLocaleLowerCase().includes("manually")
+    ? detail
+    : `${detail} You can enter climate values manually.`;
 }
 
 function loadPredictionSoilHealth(recordId) {
@@ -526,7 +527,11 @@ export default function App() {
             longitude: coordinates.longitude,
           },
         }).then(({ data }) => ({ data })).catch((requestError) => ({ requestError })),
-        loadWeatherAt(coordinates.latitude, coordinates.longitude),
+        loadWeatherAt(
+          coordinates.latitude,
+          coordinates.longitude,
+          "gps_location_detection",
+        ),
       ]);
 
       const failures = [];
@@ -576,7 +581,11 @@ export default function App() {
     }
     const [weatherResult, seasonResult] = await Promise.all([
       hasCoordinates
-        ? getWeather(photoLocation.latitude, photoLocation.longitude)
+        ? getWeather(
+            photoLocation.latitude,
+            photoLocation.longitude,
+            "soil_report_context",
+          )
             .then((data) => ({ data }))
             .catch((requestError) => ({ requestError }))
         : Promise.resolve({ data: null }),
@@ -745,11 +754,15 @@ export default function App() {
     });
     setLocationOptions([]);
     setError("");
-    const weatherError = await loadWeatherAt(option.latitude, option.longitude);
+    const weatherError = await loadWeatherAt(
+      option.latitude,
+      option.longitude,
+      "location_selection",
+    );
     if (weatherError) setError(`Location selected; ${weatherFallbackMessage(weatherError)}`);
   }
 
-  async function loadWeatherAt(latitude, longitude) {
+  async function loadWeatherAt(latitude, longitude, source) {
     setWeatherLoading(true);
     setWeather(null);
     if (useWeatherInputs) {
@@ -757,7 +770,7 @@ export default function App() {
     }
     setUseWeatherInputs(false);
     try {
-      const data = await getWeather(latitude, longitude);
+      const data = await getWeather(latitude, longitude, source);
       setWeather(data);
       return "";
     } catch (requestError) {
@@ -775,7 +788,11 @@ export default function App() {
     }
 
     setError("");
-    const weatherError = await loadWeatherAt(location.latitude, location.longitude);
+    const weatherError = await loadWeatherAt(
+      location.latitude,
+      location.longitude,
+      "recommendation_weather_refresh",
+    );
     if (weatherError) setError(weatherFallbackMessage(weatherError));
   }
 

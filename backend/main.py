@@ -1049,8 +1049,9 @@ def resolve_location(
 def current_weather(
     latitude: float = Query(ge=-90, le=90),
     longitude: float = Query(ge=-180, le=180),
+    source: str = Query(default="unknown", max_length=48),
 ):
-    return get_weather(latitude, longitude)
+    return get_weather(latitude, longitude, source=source)
 
 
 @app.get("/api/seasons/detect", response_model=SeasonResponse)

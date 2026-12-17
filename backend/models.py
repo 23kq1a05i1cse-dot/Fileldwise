@@ -131,3 +131,25 @@ class PredictionHistory(Base):
     predicted_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.current_timestamp()
     )
+
+
+class WeatherCache(Base):
+    __tablename__ = "weather_cache"
+    __table_args__ = (Index("ix_weather_cache_cached_at", "cached_at"),)
+
+    cache_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    response_json: Mapped[str] = mapped_column(Text, nullable=False)
+    cached_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class WeatherProviderState(Base):
+    __tablename__ = "weather_provider_state"
+
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    consecutive_429s: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.current_timestamp()
+    )

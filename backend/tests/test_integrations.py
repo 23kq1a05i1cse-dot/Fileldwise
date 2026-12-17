@@ -10,10 +10,14 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from backend.database import Base
 from backend.schemas import PredictionRequest
 from backend.main import get_history_record
-from backend.models import PredictionHistory, User
+from backend.models import PredictionHistory, User, WeatherCache, WeatherProviderState
 from backend.seasons import detect_season
 from backend.services import FEATURES, predict_crop
 from backend import weather as weather_module
@@ -31,11 +35,31 @@ from backend.weather import (
 class WeatherIntegrationTests(unittest.TestCase):
     def setUp(self):
         _cached_search_locations.cache_clear()
+        self.weather_test_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(self.weather_test_engine)
+        self.weather_session_factory = sessionmaker(
+            bind=self.weather_test_engine,
+            autoflush=False,
+            autocommit=False,
+        )
+        self.session_patch = patch.object(
+            weather_module, "SessionLocal", self.weather_session_factory
+        )
+        self.engine_patch = patch.object(
+            weather_module, "engine", self.weather_test_engine
+        )
+        self.session_patch.start()
+        self.engine_patch.start()
+        self.addCleanup(self.session_patch.stop)
+        self.addCleanup(self.engine_patch.stop)
+        self.addCleanup(self.weather_test_engine.dispose)
         with weather_module._weather_cache_lock:
             weather_module._weather_cache.clear()
             weather_module._weather_inflight.clear()
-            weather_module._weather_429_failures = 0
-            weather_module._weather_retry_after_monotonic = 0.0
             for key in weather_module._weather_metrics:
                 weather_module._weather_metrics[key] = 0
 
@@ -411,10 +435,10 @@ class WeatherIntegrationTests(unittest.TestCase):
         )
 
     @patch("backend.weather._fetch_weather")
-    def test_weather_cache_reuses_results_for_twenty_minutes(self, fetch_weather):
+    def test_weather_cache_reuses_results_for_thirty_minutes(self, fetch_weather):
         fetch_weather.return_value = {"source": "Open-Meteo", "temperature_2m": 21.0}
 
-        with patch("backend.weather.time.monotonic", side_effect=[100.0, 100.0, 200.0]):
+        with patch("backend.weather.time.monotonic", return_value=100.0):
             first = get_weather(12.345, 76.654)
             second = get_weather(12.346, 76.653)
 
@@ -422,6 +446,21 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(first["cache_status"], "live")
         self.assertEqual(second["cache_status"], "cached")
         self.assertEqual(second["temperature_2m"], 21.0)
+        self.assertEqual(weather_module.WEATHER_CACHE_TTL_SECONDS, 30 * 60)
+
+    @patch("backend.weather._fetch_weather")
+    def test_shared_database_cache_survives_local_cache_clear(self, fetch_weather):
+        fetch_weather.return_value = {"source": "Open-Meteo", "temperature_2m": 19.0}
+
+        first = get_weather(10.2, 77.3)
+        with weather_module._weather_cache_lock:
+            weather_module._weather_cache.clear()
+        second = get_weather(10.2, 77.3)
+
+        fetch_weather.assert_called_once_with(10.2, 77.3)
+        self.assertEqual(first["cache_status"], "live")
+        self.assertEqual(second["cache_status"], "cached")
+        self.assertEqual(second["temperature_2m"], 19.0)
 
     def test_stale_weather_is_served_during_rate_limit_and_honors_retry_after(self):
         key = (12.3, 76.6)
@@ -460,9 +499,76 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(cached_during_backoff["cache_status"], "stale")
         self.assertEqual(result["temperature_2m"], 18.0)
         fetch.assert_called_once_with(*key)
-        self.assertGreaterEqual(
-            weather_module._weather_retry_after_monotonic - time.monotonic(), 119
+        self.assertEqual(weather_module._persistent_cooldown()[0], 120)
+
+    def test_persistent_rate_limit_cooldown_survives_local_cache_clear(self):
+        upstream_error = HTTPError(
+            "https://weather.example/",
+            429,
+            "rate limited",
+            {"Retry-After": "70035"},
+            None,
         )
+
+        def rate_limited_fetch(*args):
+            self.assertEqual(args, (12.3, 76.6))
+            try:
+                raise upstream_error
+            except HTTPError as cause:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Open-Meteo is rate-limiting requests.",
+                    headers={"Retry-After": "70035"},
+                ) from cause
+
+        with self.assertLogs("backend.weather", level="INFO") as logs:
+            with patch("backend.weather._fetch_weather", side_effect=rate_limited_fetch) as fetch:
+                with self.assertRaises(HTTPException) as first:
+                    get_weather(12.3, 76.6, source="weather_widget")
+                with weather_module._weather_cache_lock:
+                    weather_module._weather_cache.clear()
+                with self.assertRaises(HTTPException) as second:
+                    get_weather(12.3, 76.6, source="dashboard")
+
+        self.assertEqual(first.exception.headers["Retry-After"], "70035")
+        self.assertIn("Enter climate values manually", first.exception.detail)
+        self.assertNotIn("70035 seconds", first.exception.detail)
+        self.assertGreaterEqual(int(second.exception.headers["Retry-After"]), 1)
+        self.assertLessEqual(int(second.exception.headers["Retry-After"]), 70035)
+        self.assertEqual(second.exception.detail, first.exception.detail)
+        fetch.assert_called_once_with(12.3, 76.6)
+        self.assertIn("source=weather_widget", " ".join(logs.output))
+        self.assertIn("source=dashboard", " ".join(logs.output))
+
+    def test_location_search_skips_open_meteo_during_persisted_cooldown(self):
+        weather_module._persist_provider_cooldown(70035)
+        fallback_results = [{"name": "Mysuru", "latitude": 12.3, "longitude": 76.6}]
+
+        with patch("backend.weather._get_json") as open_meteo, patch(
+            "backend.weather._search_nominatim",
+            return_value=fallback_results,
+        ) as nominatim:
+            results = search_locations("Mysuru, Karnataka")
+
+        self.assertEqual(results, fallback_results)
+        open_meteo.assert_not_called()
+        nominatim.assert_called_once_with("Mysuru, Karnataka")
+
+    def test_mysql_provider_lock_uses_a_database_advisory_lock(self):
+        connection = MagicMock()
+        connection.execute.return_value.scalar_one_or_none.return_value = 1
+        mysql_engine = MagicMock()
+        mysql_engine.dialect.name = "mysql"
+        mysql_engine.connect.return_value = connection
+
+        with patch.object(weather_module, "engine", mysql_engine):
+            with weather_module._shared_weather_provider_lock() as acquired:
+                self.assertTrue(acquired)
+
+        statements = [str(call.args[0]) for call in connection.execute.call_args_list]
+        self.assertIn("SELECT GET_LOCK(:lock_name, :wait_seconds)", statements[0])
+        self.assertIn("SELECT RELEASE_LOCK(:lock_name)", statements[1])
+        connection.close.assert_called_once()
 
     def test_requests_during_rate_limit_use_bounded_exponential_cooldown(self):
         upstream_error = HTTPError(
@@ -482,8 +588,12 @@ class WeatherIntegrationTests(unittest.TestCase):
         with patch("backend.weather._fetch_weather", side_effect=rate_limited_fetch) as fetch:
             with self.assertRaises(HTTPException) as first:
                 get_weather(12.3, 76.6)
-            with weather_module._weather_cache_lock:
-                weather_module._weather_retry_after_monotonic = 0.0
+            with weather_module.SessionLocal() as session:
+                state = session.get(WeatherProviderState, weather_module.WEATHER_PROVIDER_NAME)
+                state.cooldown_until = datetime.now(timezone.utc).replace(
+                    tzinfo=None
+                ) - timedelta(seconds=1)
+                session.commit()
             with self.assertRaises(HTTPException) as second:
                 get_weather(12.3, 76.6)
             with self.assertRaises(HTTPException) as third:
