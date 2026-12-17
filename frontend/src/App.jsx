@@ -165,8 +165,11 @@ function friendlyError(error) {
   if (Array.isArray(detail)) {
     return detail.map((item) => item?.msg).filter(Boolean).join(" ");
   }
-  if (error.code === "ECONNABORTED" || error.code === "ERR_NETWORK") {
-    return "Could not reach the API. Check that FastAPI is running and MySQL is configured.";
+  if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
+    return "The API did not respond in time. Render may be starting after idle; wait a minute and retry.";
+  }
+  if (error.code === "ERR_NETWORK") {
+    return "The browser could not connect to the Render API. Check the Render service and browser network or CORS settings.";
   }
   return "The request failed. Please try again.";
 }
