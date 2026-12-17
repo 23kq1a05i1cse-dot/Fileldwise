@@ -26,8 +26,8 @@ from .models import WeatherCache, WeatherProviderState
 
 
 logger = logging.getLogger(__name__)
-GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
-FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHERAPI_FORECAST_URL = "https://api.weatherapi.com/v1/forecast.json"
+WEATHERAPI_SEARCH_URL = "https://api.weatherapi.com/v1/search.json"
 REVERSE_GEOCODING_URL = os.getenv(
     "REVERSE_GEOCODING_URL", "https://nominatim.openstreetmap.org/reverse"
 )
@@ -42,12 +42,12 @@ NOMINATIM_REFERER = os.getenv(
     "NOMINATIM_REFERER", "https://fileldwise.vercel.app/"
 )
 PRECIPITATION_NOTE = (
-    "Daily forecast precipitation is context only; it is not a measured seasonal "
-    "rainfall total and is not used for the recommendation."
+    "WeatherAPI.com daily forecast precipitation is context only; it is not a "
+    "measured seasonal rainfall total and is not used for the recommendation."
 )
 RECENT_PRECIPITATION_NOTE = (
-    "Rainfall total for the 30 complete days before the current local date. "
-    "This is recent rainfall, not a seasonal total; verify it before prediction."
+    "A 30-day historical rainfall total is not returned by the current WeatherAPI.com "
+    "forecast request, so no value is inferred."
 )
 _nominatim_lock = Lock()
 _last_nominatim_request_at = 0.0
@@ -56,11 +56,25 @@ WEATHER_CACHE_TTL_SECONDS = 30 * 60
 WEATHER_STALE_MAX_AGE_SECONDS = 6 * 60 * 60
 WEATHER_BACKOFF_BASE_SECONDS = 60
 WEATHER_BACKOFF_MAX_SECONDS = 30 * 60
+WEATHER_QUOTA_COOLDOWN_SECONDS = 6 * 60 * 60
 WEATHER_CACHE_MAX_ENTRIES = 512
 WEATHER_INFLIGHT_WAIT_SECONDS = 20
 WEATHER_PROVIDER_LOCK_WAIT_SECONDS = 15
-WEATHER_PROVIDER_LOCK_NAME = "fieldwise_open_meteo_weather"
-WEATHER_PROVIDER_NAME = "open-meteo"
+WEATHER_PROVIDER_LOCK_NAME = "fieldwise_weatherapi_weather"
+WEATHER_PROVIDER_NAME = "weatherapi"
+
+
+class WeatherAPIHTTPException(HTTPException):
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        api_error_code: int | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(status_code=status_code, detail=detail, headers=headers)
+        self.api_error_code = api_error_code
 
 
 @dataclass(frozen=True)
@@ -107,6 +121,82 @@ def _upstream_http_error(error: HTTPException) -> HTTPError | None:
     return None
 
 
+def _weatherapi_error_code(error: HTTPException) -> int | None:
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, WeatherAPIHTTPException):
+            return cause.api_error_code
+        cause = cause.__cause__
+    return None
+
+
+def _raise_weatherapi_error(
+    api_error_code: int | None,
+    status_code: int = 0,
+    headers: object = None,
+) -> None:
+    if api_error_code == 1006:
+        raise WeatherAPIHTTPException(
+            status_code=404,
+            detail="WeatherAPI.com could not find a matching location.",
+            api_error_code=api_error_code,
+        )
+    if api_error_code in {1002, 2006, 2008, 2010}:
+        raise WeatherAPIHTTPException(
+            status_code=503,
+            detail=(
+                "Weather service configuration is invalid. "
+                "Check WEATHERAPI_KEY in the backend environment."
+            ),
+            api_error_code=api_error_code,
+        )
+    if api_error_code in {2007, 2011}:
+        raise WeatherAPIHTTPException(
+            status_code=503,
+            detail=(
+                "WeatherAPI.com quota is unavailable. "
+                "Enter climate values manually."
+            ),
+            api_error_code=api_error_code,
+        )
+    if api_error_code == 2009:
+        raise WeatherAPIHTTPException(
+            status_code=503,
+            detail=(
+                "The WeatherAPI.com subscription does not allow this "
+                "weather request."
+            ),
+            api_error_code=api_error_code,
+        )
+    if status_code == 429 or api_error_code == 2012:
+        retry_after_value = (
+            headers.get("Retry-After")
+            if isinstance(headers, dict) or hasattr(headers, "get")
+            else None
+        )
+        retry_after = _retry_after_seconds(retry_after_value) or 1
+        raise WeatherAPIHTTPException(
+            status_code=503,
+            detail=(
+                "WeatherAPI.com is temporarily rate-limited. "
+                "Enter climate values manually if needed."
+            ),
+            api_error_code=api_error_code,
+            headers={"Retry-After": str(retry_after)},
+        )
+    if 500 <= status_code < 600:
+        raise WeatherAPIHTTPException(
+            status_code=503,
+            detail="WeatherAPI.com is temporarily unavailable.",
+            api_error_code=api_error_code,
+        )
+    raise WeatherAPIHTTPException(
+        status_code=502,
+        detail="WeatherAPI.com returned an unsuccessful response.",
+        api_error_code=api_error_code,
+    )
+
+
 def _weather_response(
     entry: _WeatherCacheEntry, cache_status: str
 ) -> dict:
@@ -136,7 +226,7 @@ def _database_datetime(value: datetime) -> datetime:
 
 
 def _weather_cache_key(key: tuple[float, float]) -> str:
-    return f"{key[0]:.2f},{key[1]:.2f}"
+    return f"weatherapi:{key[0]:.2f},{key[1]:.2f}"
 
 
 def _weather_storage_error(error: SQLAlchemyError) -> HTTPException:
@@ -318,7 +408,7 @@ def _weather_unavailable(retry_after: int | None = None) -> HTTPException:
     headers = {"Retry-After": str(retry_after)} if retry_after else None
     return HTTPException(
         status_code=503,
-        detail="Weather is temporarily unavailable from Open-Meteo. Enter climate values manually.",
+        detail="Weather is temporarily unavailable. Enter climate values manually.",
         headers=headers,
     )
 
@@ -338,13 +428,15 @@ def _log_weather_counts(event: str, source: str) -> None:
 
 
 def _get_json_payload(url: str, provider: str) -> dict | list:
-    request = Request(
-        url,
-        headers={
-            "User-Agent": NOMINATIM_USER_AGENT,
-            "Referer": NOMINATIM_REFERER,
-        },
-    )
+    headers = {"Accept": "application/json"}
+    if provider == "OpenStreetMap Nominatim":
+        headers.update(
+            {
+                "User-Agent": NOMINATIM_USER_AGENT,
+                "Referer": NOMINATIM_REFERER,
+            }
+        )
+    request = Request(url, headers=headers)
     try:
         with urlopen(request, timeout=10) as response:
             payload = json.loads(response.read())
@@ -354,12 +446,46 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
                 status_code=502,
                 detail="Location or weather information is temporarily unavailable.",
             )
+        if provider == "WeatherAPI.com" and isinstance(payload, dict):
+            error_data = payload.get("error")
+            if error_data is not None:
+                api_error_code = (
+                    error_data.get("code") if isinstance(error_data, dict) else None
+                )
+                try:
+                    api_error_code = (
+                        int(api_error_code) if api_error_code is not None else None
+                    )
+                except (TypeError, ValueError):
+                    api_error_code = None
+                _raise_weatherapi_error(api_error_code, headers={})
         return payload
     except HTTPError as exc:
         logger.warning("%s request failed with HTTP %d.", provider, exc.code)
+        if provider == "WeatherAPI.com":
+            try:
+                error_payload = json.loads(exc.read())
+            except (JSONDecodeError, UnicodeDecodeError, OSError):
+                error_payload = {}
+            error_data = (
+                error_payload.get("error", {})
+                if isinstance(error_payload, dict)
+                else {}
+            )
+            api_error_code = error_data.get("code")
+            try:
+                api_error_code = int(api_error_code) if api_error_code is not None else None
+            except (TypeError, ValueError):
+                api_error_code = None
+
+            try:
+                _raise_weatherapi_error(api_error_code, exc.code, exc.headers)
+            except WeatherAPIHTTPException as mapped_error:
+                raise mapped_error from exc
+
         if exc.code == 429:
             status_code = 503
-            detail = f"{provider} is rate-limiting requests. Retry shortly."
+            detail = f"{provider} is temporarily rate-limited. Retry shortly."
             retry_after = _retry_after_seconds(
                 exc.headers.get("Retry-After") if exc.headers else None
             )
@@ -391,17 +517,34 @@ def _get_json_payload(url: str, provider: str) -> dict | list:
         ) from exc
 
 
-def _get_json(url: str, provider: str = "Open-Meteo") -> dict:
-    payload = _get_json_payload(url, provider)
-    if not isinstance(payload, dict):
-        raise HTTPException(
-            status_code=502,
-            detail="Location or weather information is temporarily unavailable.",
+def _get_json(url: str, provider: str = "WeatherAPI.com") -> dict | list:
+    return _get_json_payload(url, provider)
+
+
+def _get_weatherapi_json(
+    url: str,
+    source: str,
+    endpoint: str,
+    *,
+    provider_lock_held: bool = False,
+) -> dict | list:
+    if not os.getenv("WEATHERAPI_KEY", "").strip():
+        logger.error(
+            "WeatherAPI request skipped source=%s endpoint=%s reason=missing_key",
+            source,
+            endpoint,
         )
-    return payload
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Weather service is not configured. "
+                "Enter climate values manually."
+            ),
+        )
 
+    if provider_lock_held:
+        return _request_weatherapi_json(url, source, endpoint)
 
-def _get_open_meteo_json(url: str, source: str) -> dict:
     with _shared_weather_provider_lock() as acquired:
         if not acquired:
             raise _weather_unavailable(2)
@@ -409,39 +552,83 @@ def _get_open_meteo_json(url: str, source: str) -> dict:
         retry_in, _ = _persistent_cooldown()
         if retry_in > 0:
             logger.info(
-                "Open-Meteo request skipped source=%s cooldown_seconds=%d",
+                "WeatherAPI request skipped source=%s endpoint=%s cooldown_seconds=%d",
                 source,
+                endpoint,
                 retry_in,
             )
             raise _weather_unavailable(retry_in)
 
-        with _weather_cache_lock:
-            _weather_metrics["provider_requests"] += 1
-            _log_weather_counts("provider request endpoint=geocoding", source)
-        try:
-            payload = _get_json(url)
-            logger.info("Open-Meteo provider success endpoint=geocoding source=%s", source)
-            return payload
-        except HTTPException as error:
-            upstream_error = _upstream_http_error(error)
-            with _weather_cache_lock:
-                _weather_metrics["provider_failures"] += 1
-                _log_weather_counts("provider failure endpoint=geocoding", source)
-            if upstream_error is None or upstream_error.code != 429:
-                raise
+        return _request_weatherapi_json(url, source, endpoint)
 
-            retry_after = _retry_after_seconds(
+
+def _request_weatherapi_json(
+    url: str, source: str, endpoint: str
+) -> dict | list:
+    with _weather_cache_lock:
+        _weather_metrics["provider_requests"] += 1
+        _log_weather_counts(f"provider request endpoint={endpoint}", source)
+    try:
+        payload = _get_json(url, provider="WeatherAPI.com")
+        logger.info(
+            "WeatherAPI provider success endpoint=%s source=%s",
+            endpoint,
+            source,
+        )
+        return payload
+    except HTTPException as error:
+        upstream_error = _upstream_http_error(error)
+        with _weather_cache_lock:
+            _weather_metrics["provider_failures"] += 1
+            _log_weather_counts(f"provider failure endpoint={endpoint}", source)
+        api_error_code = _weatherapi_error_code(error)
+        rate_limited = (
+            upstream_error is not None and upstream_error.code == 429
+        ) or api_error_code == 2012
+        quota_exhausted = api_error_code in {2007, 2011}
+        if not rate_limited and not quota_exhausted:
+            raise
+
+        retry_after = (
+            _retry_after_seconds(
                 error.headers.get("Retry-After") if error.headers else None
             )
-            retry_after, failures = _persist_provider_cooldown(retry_after)
-            logger.warning(
-                "Open-Meteo rate limit status=429 source=%s "
-                "retry_after_seconds=%d consecutive_429s=%d",
-                source,
-                retry_after,
-                failures,
-            )
-            raise _weather_unavailable(retry_after) from error
+            if rate_limited
+            else WEATHER_QUOTA_COOLDOWN_SECONDS
+        )
+        retry_after, failures = _persist_provider_cooldown(
+            retry_after or WEATHER_BACKOFF_BASE_SECONDS
+        )
+        logger.warning(
+            "WeatherAPI provider limit code=%s source=%s "
+            "cooldown_seconds=%d consecutive_limits=%d",
+            api_error_code or (upstream_error.code if upstream_error else "quota"),
+            source,
+            retry_after,
+            failures,
+        )
+        if quota_exhausted:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "WeatherAPI.com quota is unavailable. "
+                    "Enter climate values manually."
+                ),
+            ) from error
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "WeatherAPI.com is temporarily rate-limited. "
+                "Enter climate values manually."
+            ),
+            headers={"Retry-After": str(retry_after)},
+        ) from error
+
+
+def _weatherapi_url(endpoint: str, **params: str | int) -> str:
+    key = os.getenv("WEATHERAPI_KEY", "").strip()
+    query = urlencode({"key": key, **params})
+    return f"{endpoint}?{query}"
 
 
 def _get_nominatim_payload(url: str) -> dict | list:
@@ -520,42 +707,55 @@ def search_locations(query: str) -> list[dict]:
 
 @lru_cache(maxsize=256)
 def _cached_search_locations(query: str) -> list[dict]:
-    params = urlencode(
-        {
-            "name": query,
-            "count": 10,
-            "language": "en",
-            "format": "json",
-            "countryCode": "IN",
-        }
-    )
     try:
-        payload = _get_open_meteo_json(
-            f"{GEOCODING_URL}?{params}",
+        payload = _get_weatherapi_json(
+            _weatherapi_url(WEATHERAPI_SEARCH_URL, q=query),
             source="location_search",
+            endpoint="search",
         )
     except HTTPException as geocoding_error:
         try:
             return _search_nominatim(query)
         except HTTPException as fallback_error:
             raise fallback_error from geocoding_error
-    if payload.get("error"):
-        return _search_nominatim(query)
-
-    results = [
-        {
-            "id": item["id"],
-            "name": item["name"],
-            "admin1": item.get("admin1"),
-            "admin2": item.get("admin2"),
-            "country_code": item["country_code"],
-            "latitude": item["latitude"],
-            "longitude": item["longitude"],
-        }
-        for item in payload.get("results", [])
-        if item.get("country_code") == "IN"
-        and {"id", "name", "latitude", "longitude", "country_code"} <= item.keys()
-    ]
+    if not isinstance(payload, list):
+        raise HTTPException(
+            status_code=502,
+            detail="WeatherAPI.com returned an invalid location-search response.",
+        )
+    results = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("country") or "").casefold() != "india":
+            continue
+        try:
+            location_id = int(item["id"])
+            latitude = float(item["lat"])
+            longitude = float(item["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        results.append(
+            {
+                "id": location_id,
+                "name": name,
+                "admin1": item.get("region") or None,
+                "admin2": item.get("district") or None,
+                "country_code": "IN",
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+        )
     if results:
         return results
     return _search_nominatim(query)
@@ -717,35 +917,24 @@ def _weather_from_shared_provider(
             )
             raise _weather_unavailable(retry_in)
 
-        with _weather_cache_lock:
-            _weather_metrics["provider_requests"] += 1
-            _log_weather_counts("provider request endpoint=forecast", source)
         try:
-            data = _fetch_weather(*key)
+            data = _fetch_weather(*key, source=source)
         except HTTPException as error:
             upstream_error = _upstream_http_error(error)
-            with _weather_cache_lock:
-                _weather_metrics["provider_failures"] += 1
-                _log_weather_counts("provider failure endpoint=forecast", source)
-            if upstream_error is not None and upstream_error.code == 429:
-                retry_after = _retry_after_seconds(
-                    error.headers.get("Retry-After") if error.headers else None
-                )
-                retry_after, failures = _persist_provider_cooldown(retry_after)
-                logger.warning(
-                    "Open-Meteo rate limit status=429 source=%s "
-                    "retry_after_seconds=%d consecutive_429s=%d",
-                    source,
-                    retry_after,
-                    failures,
-                )
-                if local_stale is not None:
-                    return _cached_weather_result(local_stale, source, "stale")
-                raise _weather_unavailable(retry_after) from error
-
+            api_error_code = _weatherapi_error_code(error)
+            if upstream_error is None and api_error_code is None:
+                with _weather_cache_lock:
+                    _weather_metrics["provider_failures"] += 1
+                    _log_weather_counts(
+                        "provider failure endpoint=forecast",
+                        source,
+                    )
             logger.warning(
-                "Weather provider failure status=%s source=%s reason=%s",
+                "WeatherAPI provider failure status=%s code=%s source=%s reason=%s",
                 error.status_code,
+                api_error_code or (
+                    upstream_error.code if upstream_error is not None else "unknown"
+                ),
                 source,
                 type(upstream_error).__name__ if upstream_error else "invalid_response",
             )
@@ -823,103 +1012,140 @@ def get_weather(
                 _weather_inflight.pop(key, None)
 
 
-def _fetch_weather(latitude: float, longitude: float) -> dict:
-    params = urlencode(
-        {
-            "latitude": latitude,
-            "longitude": longitude,
-            "current": (
-                "temperature_2m,relative_humidity_2m,weather_code,"
-                "wind_speed_10m,rain,precipitation"
-            ),
-            "daily": "precipitation_sum",
-            "timezone": "auto",
-            "forecast_days": 1,
-            "past_days": 30,
-            "temperature_unit": "celsius",
-            "wind_speed_unit": "ms",
-            "precipitation_unit": "mm",
-        }
+def _fetch_weather(
+    latitude: float, longitude: float, source: str = "weather_request"
+) -> dict:
+    payload = _get_weatherapi_json(
+        _weatherapi_url(
+            WEATHERAPI_FORECAST_URL,
+            q=f"{latitude:.2f},{longitude:.2f}",
+            days=3,
+            aqi="no",
+            alerts="no",
+        ),
+        source=source,
+        endpoint="forecast",
+        provider_lock_held=True,
     )
-    payload = _get_json(f"{FORECAST_URL}?{params}")
-    if payload.get("error"):
-        logger.warning("Weather service reported an unavailable forecast.")
+    if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="Weather information is unavailable for this location.",
+            detail="WeatherAPI.com returned an invalid weather response.",
         )
-
-    current = payload.get("current", {})
-    current_units = payload.get("current_units", {})
-    daily = payload.get("daily", {})
-    daily_units = payload.get("daily_units", {})
-    dates = daily.get("time", [])
-    precipitation = daily.get("precipitation_sum", [])
+    location = payload.get("location")
+    current = payload.get("current")
+    forecast_days = payload.get("forecast", {}).get("forecastday")
     if (
-        not current.get("time")
-        or not dates
-        or not precipitation
-        or current_units.get("temperature_2m") != "°C"
-        or current_units.get("relative_humidity_2m") != "%"
-        or daily_units.get("precipitation_sum") != "mm"
+        not isinstance(location, dict)
+        or not isinstance(current, dict)
+        or not isinstance(forecast_days, list)
+        or not forecast_days
     ):
         raise HTTPException(
             status_code=502,
-            detail="Weather information is incomplete. Please try again later.",
+            detail="WeatherAPI.com returned an incomplete weather response.",
         )
-    try:
-        current_date = date.fromisoformat(current["time"].split("T", 1)[0])
-        current_date_index = dates.index(current_date.isoformat())
-        precipitation_date = date.fromisoformat(dates[current_date_index])
-    except (TypeError, ValueError) as exc:
+
+    condition = current.get("condition")
+    if not isinstance(condition, dict):
+        condition = {}
+    temperature = _weather_number(current.get("temp_c"))
+    humidity = _weather_number(current.get("humidity"))
+    if temperature is None or humidity is None:
         raise HTTPException(
-            status_code=502, detail="Weather information is temporarily unavailable."
-        ) from exc
-    except (AttributeError, IndexError) as exc:
+            status_code=502,
+            detail="WeatherAPI.com returned incomplete current conditions.",
+        )
+
+    forecasts = []
+    for forecast_day in forecast_days[:3]:
+        if not isinstance(forecast_day, dict):
+            continue
+        try:
+            forecast_date = date.fromisoformat(forecast_day["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        day = forecast_day.get("day")
+        if not isinstance(day, dict):
+            continue
+        day_condition = day.get("condition")
+        if not isinstance(day_condition, dict):
+            day_condition = {}
+        chance_of_rain = _weather_integer(day.get("daily_chance_of_rain"))
+        forecasts.append(
+            {
+                "forecast_date": forecast_date,
+                "min_temperature_c": _weather_number(day.get("mintemp_c")),
+                "max_temperature_c": _weather_number(day.get("maxtemp_c")),
+                "average_temperature_c": _weather_number(day.get("avgtemp_c")),
+                "average_humidity_pct": _weather_number(day.get("avghumidity")),
+                "max_wind_speed_kph": _weather_number(day.get("maxwind_kph")),
+                "precipitation_sum_mm": _weather_number(day.get("totalprecip_mm")),
+                "chance_of_rain_pct": chance_of_rain,
+                "condition_text": _weather_text(day_condition.get("text")),
+            }
+        )
+    if not forecasts:
         raise HTTPException(
-            status_code=502, detail="Weather information is temporarily unavailable."
-        ) from exc
+            status_code=502,
+            detail="WeatherAPI.com returned no usable forecast days.",
+        )
+
+    location_latitude = _weather_number(location.get("lat"))
+    location_longitude = _weather_number(location.get("lon"))
+    if location_latitude is None or location_longitude is None:
+        raise HTTPException(
+            status_code=502,
+            detail="WeatherAPI.com returned invalid location coordinates.",
+        )
+    condition_code = _weather_integer(condition.get("code"))
+    wind_kph = _weather_number(current.get("wind_kph"))
+    current_precipitation = _weather_number(current.get("precip_mm"))
+    cloud_cover = _weather_integer(current.get("cloud"))
+    local_time = _weather_text(current.get("last_updated")) or _weather_text(
+        location.get("localtime")
+    )
+    if not local_time:
+        raise HTTPException(
+            status_code=502,
+            detail="WeatherAPI.com did not include a local observation time.",
+        )
 
     return {
-        "latitude": payload["latitude"],
-        "longitude": payload["longitude"],
-        "timezone": payload.get("timezone", "auto"),
-        "current_time": current["time"],
-        "temperature_2m": current.get("temperature_2m"),
-        "relative_humidity_2m": current.get("relative_humidity_2m"),
-        "weather_code": current.get("weather_code"),
-        "wind_speed_10m": current.get("wind_speed_10m"),
-        "current_rain_mm": current.get("rain"),
-        "current_precipitation_mm": current.get("precipitation"),
-        "daily_precipitation_sum_mm": precipitation[current_date_index],
-        "daily_precipitation_date": precipitation_date,
-        "recent_precipitation_30d_mm": _recent_precipitation_total(
-            dates, precipitation, current_date
-        ),
-        "source": "Open-Meteo",
+        "latitude": location_latitude,
+        "longitude": location_longitude,
+        "timezone": _weather_text(location.get("tz_id")) or "UTC",
+        "current_time": local_time,
+        "temperature_2m": temperature,
+        "relative_humidity_2m": humidity,
+        "weather_code": condition_code,
+        "weather_condition": _weather_text(condition.get("text")),
+        "wind_speed_10m": wind_kph / 3.6 if wind_kph is not None else None,
+        "cloud_cover_pct": cloud_cover,
+        "current_rain_mm": current_precipitation,
+        "current_precipitation_mm": current_precipitation,
+        "daily_precipitation_sum_mm": forecasts[0]["precipitation_sum_mm"],
+        "daily_precipitation_date": forecasts[0]["forecast_date"],
+        "recent_precipitation_30d_mm": None,
+        "source": "WeatherAPI.com",
         "precipitation_note": PRECIPITATION_NOTE,
         "recent_precipitation_note": RECENT_PRECIPITATION_NOTE,
+        "forecast": forecasts,
     }
 
 
-def _recent_precipitation_total(
-    dates: list[str], precipitation: list[float | None], current_date: date
-) -> float | None:
-    start_date = current_date - timedelta(days=30)
-    daily_totals: dict[date, float] = {}
-    for day_text, amount in zip(dates, precipitation):
-        try:
-            day = date.fromisoformat(day_text)
-            value = float(amount)
-        except (TypeError, ValueError):
-            continue
-        if start_date <= day < current_date and math.isfinite(value) and value >= 0:
-            daily_totals[day] = value
-
-    expected_days = {
-        start_date + timedelta(days=offset)
-        for offset in range(30)
-    }
-    if not expected_days.issubset(daily_totals):
+def _weather_number(value: object) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
         return None
-    return sum(daily_totals[day] for day in expected_days)
+    return number if math.isfinite(number) else None
+
+
+def _weather_integer(value: object) -> int | None:
+    number = _weather_number(value)
+    return int(number) if number is not None else None
+
+
+def _weather_text(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None

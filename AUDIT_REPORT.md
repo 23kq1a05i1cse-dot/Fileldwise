@@ -91,7 +91,7 @@ No application code was changed before this report was created. External provide
 
 - No registration/login request was submitted and no test account or prediction data was created during the browser audit.
 - Authenticated private-page workflows were not exercised in the browser; backend ownership, profile, auth, ML prediction and integration logic are covered by automated tests.
-- No live Gemini, Sarvam, Open-Meteo or Nominatim request was issued. Their configuration is present, and backend tests cover mocked provider responses, validation and error paths.
+- No live Gemini, Sarvam, WeatherAPI.com or Nominatim request was issued during this audit. Provider responses, validation, and error paths are covered by mocked backend tests.
 - No frontend lint script or `npm test` script exists. The existing frontend tests are Node test-runner files.
 - The health endpoint currently verifies process liveness only; readiness should be separately designed if an orchestrator needs dependency checks.
 

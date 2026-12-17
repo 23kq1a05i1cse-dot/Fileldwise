@@ -29,6 +29,7 @@ import {
   BookOpen,
   Camera,
   CalendarDays,
+  Cloud,
   ChartLine,
   ChartPie,
   CircleDot,
@@ -60,6 +61,7 @@ import {
   Sprout,
   Thermometer,
   TrendingUp,
+  Wind,
   Wheat,
 } from "lucide-react";
 
@@ -1569,14 +1571,14 @@ function OverviewPage({ data, loading, records, recordsLoading, recordsError, ti
 
           <Reveal as="section" className="overview-feature-grid">
             <article className="overview-panel weather-panel glow-frame">
-              <div className="panel-heading"><div><span className="panel-eyebrow">LOCAL WEATHER</span><h2>{weatherSnapshot ? (weatherSnapshot.weather_code != null ? weatherDescription(weatherSnapshot.weather_code) : "Weather context") : "Weather at your field"}</h2></div><span className="weather-sun"><AppIcon icon={CloudSun} size={22} /></span></div>
+              <div className="panel-heading"><div><span className="panel-eyebrow">LOCAL WEATHER</span><h2>{weatherSnapshot ? weatherDescription(weatherSnapshot.weather_condition) : "Weather at your field"}</h2></div><span className="weather-sun"><AppIcon icon={CloudSun} size={22} /></span></div>
               <p className="panel-location">{liveLocation || savedLocation || "Location not selected"}{weatherSnapshot && <span>{isLiveWeather ? ` · ${weatherFreshnessLabel(weatherSnapshot)}` : " · Latest saved reading"}</span>}</p>
               {weatherSnapshot ? <div className="overview-weather-values">
                 <div><small><AppIcon icon={Thermometer} size={13} /> TEMPERATURE</small><b>{(weatherSnapshot.temperature_2m ?? weatherSnapshot.weather_temperature_2m) == null ? "—" : `${weatherSnapshot.temperature_2m ?? weatherSnapshot.weather_temperature_2m}°`}</b><span>°C</span></div>
                 <div><small><AppIcon icon={Droplets} size={13} /> HUMIDITY</small><b>{(weatherSnapshot.relative_humidity_2m ?? weatherSnapshot.weather_relative_humidity) == null ? "—" : `${weatherSnapshot.relative_humidity_2m ?? weatherSnapshot.weather_relative_humidity}%`}</b><span>Relative</span></div>
                 <div><small><AppIcon icon={CloudRain} size={13} /> PRECIPITATION</small><b>{(weatherSnapshot.daily_precipitation_sum_mm ?? weatherSnapshot.weather_daily_precipitation_mm) == null ? "—" : `${weatherSnapshot.daily_precipitation_sum_mm ?? weatherSnapshot.weather_daily_precipitation_mm}`}</b><span>mm · forecast</span></div>
               </div> : <div className="widget-empty"><p>Choose a location to see available weather context. Precipitation is a daily forecast, not observed rainfall.</p><button className="button button-outline" onClick={onDetectLocation} disabled={detectingLocation}><AppIcon icon={LocateFixed} size={16} />{detectingLocation ? "Detecting…" : "Detect my location"}</button></div>}
-              {weatherSnapshot && <small className="weather-footnote">{weatherSnapshot.current_time || weatherSnapshot.weather_current_time || "Daily precipitation is forecast, not model rainfall."} · Open-Meteo</small>}
+              {weatherSnapshot && <small className="weather-footnote">{weatherSnapshot.current_time || weatherSnapshot.weather_current_time || "Daily precipitation is forecast, not model rainfall."} · WeatherAPI.com</small>}
             </article>
 
             <article className="overview-panel season-panel glow-frame">
@@ -1879,7 +1881,7 @@ function AboutPage({ onStart }) {
     <Reveal className="about-grid">
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={BrainCircuit} size={20} /></span><div><span className="panel-eyebrow">FIELD INSIGHTS</span><h2>Crop recommendations</h2></div></div><div className="about-visual-values" title="Suggestions use seven measured soil and climate values. The confidence indicator is not a guarantee of suitability or yield."><span><AppIcon icon={Database} size={14} />7 measurements</span><span><AppIcon icon={Sprout} size={14} />Crop suggestion</span><span><AppIcon icon={Gauge} size={14} />Confidence</span></div></article>
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Database} size={20} /></span><div><span className="panel-eyebrow">YOUR FIELD RECORDS</span><h2>Your saved recommendations</h2></div></div><div className="about-visual-values" title="Your recommendations use saved field details. Farmer-entered soil values and forecast weather remain separate."><span><AppIcon icon={History} size={14} />Your history</span><span><AppIcon icon={Sprout} size={14} />Measured soil</span><span><AppIcon icon={CloudRain} size={14} />Forecast separate</span></div></article>
-      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={MapPin} size={20} /></span><div><span className="panel-eyebrow">LOCAL CONTEXT</span><h2>Designed for your region</h2></div></div><div className="about-visual-values" title="Location comes from GPS or place search. Open-Meteo supplies weather and regional season calendars provide metadata only."><span><AppIcon icon={LocateFixed} size={14} />GPS / search</span><span><AppIcon icon={CloudSun} size={14} />Weather</span><span><AppIcon icon={Wheat} size={14} />Season metadata</span></div></article>
+      <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={MapPin} size={20} /></span><div><span className="panel-eyebrow">LOCAL CONTEXT</span><h2>Designed for your region</h2></div></div><div className="about-visual-values" title="Location comes from GPS or place search. Weather comes from WeatherAPI.com; regional season calendars provide metadata only."><span><AppIcon icon={LocateFixed} size={14} />GPS / search</span><span><AppIcon icon={CloudSun} size={14} />Weather</span><span><AppIcon icon={Wheat} size={14} />Season metadata</span></div></article>
       <article className="overview-panel"><div className="about-card-heading"><span className="about-icon"><AppIcon icon={Layers} size={20} /></span><div><span className="panel-eyebrow">FIELDWISE WORKFLOW</span><h2>Your field, your context</h2></div></div><ul className="tech-stack-list">
         <li><AppIcon icon={Layers} size={16} /> Measured soil and climate</li>
         <li><AppIcon icon={Server} size={16} /> Local weather context</li>
@@ -1953,7 +1955,7 @@ function RecommendationPage({
         <div className="form-section-title"><span className="glow-badge">01</span><AppIcon className="form-section-icon" icon={MapPin} size={19} /><div><b>Field location</b><small>Detect location or enter it below.</small></div></div>
         <div className="location-tools">
           <motion.button className="button button-outline" type="button" onClick={onDetectLocation} disabled={detectingLocation} whileHover={{ y: -2 }} whileTap={{ scale: 0.97}}><AppIcon icon={LocateFixed} size={17} />{detectingLocation ? "Detecting…" : "Detect location"}</motion.button>
-          <p className="location-attribution" title="Address labels may be approximate."><span>Coordinates sent to OpenStreetMap and Open-Meteo.</span> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
+          <p className="location-attribution" title="Address labels may be approximate."><span>Coordinates sent to OpenStreetMap and WeatherAPI.com.</span> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></p>
           <p className="field-note">A state and district are enough; exact coordinates and live weather are optional.</p>
           <div className="location-grid">
             <label className="location-field"><span className="location-field-label">State / UT</span>
@@ -1985,12 +1987,22 @@ function RecommendationPage({
         <div className="form-section-title section-gap"><span className="glow-badge">02</span><AppIcon className="form-section-icon" icon={CloudSun} size={19} /><div><b>Weather</b><small>Current conditions and daily forecast.</small></div></div>
         <div className="weather-toolbar"><motion.button className="button button-outline" type="button" onClick={onFetchWeather} disabled={weatherLoading || location.latitude == null} whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }}><AppIcon icon={CloudSun} size={17} />{weatherLoading ? "Fetching…" : "Fetch weather"}</motion.button>
           {!weather && <span>{location.latitude == null ? "Choose a location to fetch weather." : "Weather not loaded; enter climate values below."}</span>}
-          {weather && <span className="weather-source">{weatherFreshnessLabel(weather)} · Open-Meteo</span>}
+          {weather && <span className="weather-source">{weatherFreshnessLabel(weather)} · WeatherAPI.com</span>}
         </div>
         {weather && <div className="weather-grid">
           <WeatherValue label="Temperature" value={weather.temperature_2m == null ? "Unavailable" : `${weather.temperature_2m} °C`} detail={`Current · ${weather.current_time}`} />
           <WeatherValue label="Humidity" value={weather.relative_humidity_2m == null ? "Unavailable" : `${weather.relative_humidity_2m} %`} detail="Relative humidity" />
           <WeatherValue label="Rain forecast" value={weather.daily_precipitation_sum_mm == null ? "Unavailable" : `${weather.daily_precipitation_sum_mm} mm`} detail={`${weather.daily_precipitation_date} · forecast only`} />
+          <WeatherValue label="Wind" value={weather.wind_speed_10m == null ? "Unavailable" : `${weather.wind_speed_10m} m/s`} detail="Current · converted from km/h" />
+          <WeatherValue label="Cloud cover" value={weather.cloud_cover_pct == null ? "Unavailable" : `${weather.cloud_cover_pct}%`} detail="Current" />
+        </div>}
+        {weather?.forecast?.length > 0 && <div className="weather-forecast-grid" aria-label="Three-day forecast">
+          {weather.forecast.map((day) => <article className="weather-forecast-day" key={day.forecast_date}>
+            <b>{day.forecast_date}</b>
+            <span>{day.condition_text || "Forecast"}</span>
+            <small>{day.min_temperature_c == null || day.max_temperature_c == null ? "Temperature unavailable" : `${day.min_temperature_c}–${day.max_temperature_c} °C`}</small>
+            <small>{day.precipitation_sum_mm == null ? "Precipitation unavailable" : `${day.precipitation_sum_mm} mm forecast precipitation`}</small>
+          </article>)}
         </div>}
         {weather && <label className="weather-consent"><input type="checkbox" checked={useWeatherInputs} onChange={(event) => onUseWeatherInputs(event.target.checked)} /><span title="These are current conditions, not crop-cycle averages. Use them only if they represent your field.">Use current temperature and humidity values <AppIcon icon={Info} size={14} /></span></label>}
 
@@ -2012,7 +2024,15 @@ function RecommendationPage({
 }
 
 function WeatherValue({ label, value, detail }) {
-  const icon = label === "Temperature" ? Thermometer : label === "Humidity" ? Droplets : CloudRain;
+  const icon = label === "Temperature"
+    ? Thermometer
+    : label === "Humidity"
+      ? Droplets
+      : label === "Wind"
+        ? Wind
+        : label === "Cloud cover"
+          ? Cloud
+          : CloudRain;
   return <article className="weather-value"><span><AppIcon icon={icon} size={16} />{label}</span><b>{value}</b><small>{detail}</small></article>;
 }
 

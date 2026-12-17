@@ -235,12 +235,12 @@ export default function GeminiRecommendationTools({
     const values = { ...baseValues };
     const sources = { ...baseSources };
     const weatherSource = context.weather?.cache_status === "stale"
-      ? "Open-Meteo cached (provider rate-limited)"
+      ? "WeatherAPI.com cached (provider unavailable)"
       : context.weather?.cache_status === "cached"
-        ? "Open-Meteo cached"
-        : "Open-Meteo current";
-    for (const key of ["temperature", "humidity", "rainfall"]) {
-      if (sources[key]?.startsWith("Open-Meteo")) {
+        ? "WeatherAPI.com cached"
+        : "WeatherAPI.com current";
+    for (const key of ["temperature", "humidity"]) {
+      if (sources[key]?.startsWith("WeatherAPI.com")) {
         values[key] = null;
         delete sources[key];
       }
@@ -249,14 +249,13 @@ export default function GeminiRecommendationTools({
     const weatherValues = [
       ["temperature", context.weather?.temperature_2m, weatherSource],
       ["humidity", context.weather?.relative_humidity_2m, weatherSource],
-      ["rainfall", context.weather?.recent_precipitation_30d_mm, `${weatherSource} · prior 30 days`],
     ];
     const weatherWarnings = [];
     for (const [key, weatherValue, source] of weatherValues) {
       if (values[key] != null || weatherValue == null) continue;
       const numericValue = Number(weatherValue);
       if (!isValueInRange(key, numericValue)) {
-        weatherWarnings.push(`${key} from current/recent weather is outside the model input range and was not filled.`);
+        weatherWarnings.push(`${key} from current weather is outside the model input range and was not filled.`);
         continue;
       }
       values[key] = numericValue;
@@ -301,8 +300,8 @@ export default function GeminiRecommendationTools({
     setPhotoLocationNote("Location changed. Search for the place to load its weather and coordinates.");
     const values = { ...photoValues };
     const sources = { ...photoSources };
-    for (const weatherKey of ["temperature", "humidity", "rainfall"]) {
-      if (sources[weatherKey]?.startsWith("Open-Meteo")) {
+    for (const weatherKey of ["temperature", "humidity"]) {
+      if (sources[weatherKey]?.startsWith("WeatherAPI.com")) {
         values[weatherKey] = null;
         delete sources[weatherKey];
       }
@@ -718,33 +717,38 @@ export default function GeminiRecommendationTools({
                 </article>
                 <article>
                   <span><Cloud size={14} />Current condition</span>
-                  <b>{weatherDescription(photoWeather?.weather_code)}</b>
+                  <b>{weatherDescription(photoWeather?.weather_condition)}</b>
                   <small>{photoWeather?.current_time ? `${weatherFreshnessLabel(photoWeather)} · ${photoWeather.current_time}` : "Weather unavailable"}</small>
                 </article>
                 <article>
                   <span><Thermometer size={14} />Current temperature</span>
                   <b>{photoWeather?.temperature_2m == null ? "Unavailable" : `${photoWeather.temperature_2m} °C`}</b>
-                  <small>{weatherFreshnessLabel(photoWeather)} · Open-Meteo</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · WeatherAPI.com</small>
                 </article>
                 <article>
                   <span><Droplets size={14} />Current humidity</span>
                   <b>{photoWeather?.relative_humidity_2m == null ? "Unavailable" : `${photoWeather.relative_humidity_2m} %`}</b>
-                  <small>{weatherFreshnessLabel(photoWeather)} · Open-Meteo</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · WeatherAPI.com</small>
                 </article>
                 <article>
                   <span><Wind size={14} />Wind speed</span>
                   <b>{photoWeather?.wind_speed_10m == null ? "Unavailable" : `${photoWeather.wind_speed_10m} m/s`}</b>
-                  <small>At 10 m · {weatherFreshnessLabel(photoWeather)}</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · current</small>
                 </article>
                 <article>
-                  <span><CloudRain size={14} />Current rain</span>
+                  <span><CloudRain size={14} />Current precipitation</span>
                   <b>{photoWeather?.current_rain_mm == null ? "Unavailable" : `${photoWeather.current_rain_mm} mm`}</b>
-                  <small>Previous hour · {weatherFreshnessLabel(photoWeather)}</small>
+                  <small>{weatherFreshnessLabel(photoWeather)} · current</small>
                 </article>
                 <article>
-                  <span><CloudRain size={14} />Recent rainfall</span>
-                  <b>{photoWeather?.recent_precipitation_30d_mm == null ? "Unavailable" : `${photoWeather.recent_precipitation_30d_mm} mm`}</b>
-                  <small>Previous 30 days · not seasonal rainfall</small>
+                  <span><Cloud size={14} />Cloud cover</span>
+                  <b>{photoWeather?.cloud_cover_pct == null ? "Unavailable" : `${photoWeather.cloud_cover_pct}%`}</b>
+                  <small>{weatherFreshnessLabel(photoWeather)} · current</small>
+                </article>
+                <article>
+                  <span><CloudRain size={14} />Forecast precipitation</span>
+                  <b>{photoWeather?.daily_precipitation_sum_mm == null ? "Unavailable" : `${photoWeather.daily_precipitation_sum_mm} mm`}</b>
+                  <small>{photoWeather?.daily_precipitation_date || "Forecast"} · not a seasonal total</small>
                 </article>
                 <article>
                   <span><Wheat size={14} />Regional season</span>

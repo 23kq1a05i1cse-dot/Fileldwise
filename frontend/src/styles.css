@@ -386,6 +386,34 @@ button,input,select{
   gap:14px;
   padding:6px 0;
 }
+.weather-forecast-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:12px;
+  margin:8px 0 16px;
+}
+.weather-forecast-day{
+  display:grid;
+  gap:7px;
+  min-width:0;
+  padding:15px;
+  border:1px solid #e6e9df;
+  border-radius:6px;
+  background:#fbfcf9;
+}
+.weather-forecast-day b{
+  color:#304d35;
+  font-size:14px;
+}
+.weather-forecast-day span{
+  color:#304d35;
+  font-size:13px;
+}
+.weather-forecast-day small{
+  color:#828a7d;
+  font-size:12px;
+  line-height:1.45;
+}
 .weather-value{
   min-height:124px;
   gap:10px;
@@ -674,6 +702,9 @@ td{
   }
   .weather-grid{
     grid-template-columns:repeat(2, minmax(0, 1fr));
+  }
+  .weather-forecast-grid{
+    grid-template-columns:1fr;
   }
   .weather-value:last-child{
     grid-column:auto;

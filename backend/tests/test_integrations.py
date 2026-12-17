@@ -1,10 +1,12 @@
 import unittest
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from email.utils import format_datetime
 from threading import Event
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
@@ -15,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.database import Base
-from backend.schemas import PredictionRequest
+from backend.schemas import PredictionRequest, WeatherResponse
 from backend.main import get_history_record
 from backend.models import PredictionHistory, User, WeatherCache, WeatherProviderState
 from backend.seasons import detect_season
@@ -25,6 +27,7 @@ from backend.weather import (
     _WeatherCacheEntry,
     _cached_search_locations,
     _get_json_payload,
+    _get_weatherapi_json,
     _search_nominatim,
     get_weather,
     reverse_geocode,
@@ -35,6 +38,11 @@ from backend.weather import (
 class WeatherIntegrationTests(unittest.TestCase):
     def setUp(self):
         _cached_search_locations.cache_clear()
+        self.weatherapi_key_patch = patch.dict(
+            os.environ, {"WEATHERAPI_KEY": "test-key-not-real"}
+        )
+        self.weatherapi_key_patch.start()
+        self.addCleanup(self.weatherapi_key_patch.stop)
         self.weather_test_engine = create_engine(
             "sqlite://",
             connect_args={"check_same_thread": False},
@@ -77,18 +85,18 @@ class WeatherIntegrationTests(unittest.TestCase):
                     with self.assertLogs("backend.weather", level="WARNING") as logs:
                         with self.assertRaises(HTTPException) as raised:
                             _get_json_payload(
-                                "https://weather.example/", "Open-Meteo"
+                                "https://weather.example/", "WeatherAPI.com"
                             )
 
                 self.assertEqual(raised.exception.status_code, expected_status)
                 self.assertIs(raised.exception.__cause__, error)
                 self.assertIn(str(upstream_status), " ".join(logs.output))
                 if upstream_status == 429:
-                    self.assertIn("rate-limiting", raised.exception.detail)
+                    self.assertIn("rate-limited", raised.exception.detail)
                 elif upstream_status == 503:
                     self.assertIn("temporarily unavailable", raised.exception.detail)
                 else:
-                    self.assertIn("rejected the request", raised.exception.detail)
+                    self.assertIn("unsuccessful response", raised.exception.detail)
 
     def test_upstream_rate_limit_http_date_is_converted_to_retry_after_seconds(self):
         retry_at = datetime.now(timezone.utc) + timedelta(seconds=120)
@@ -102,11 +110,110 @@ class WeatherIntegrationTests(unittest.TestCase):
 
         with patch("backend.weather.urlopen", side_effect=error):
             with self.assertRaises(HTTPException) as raised:
-                _get_json_payload("https://weather.example/", "Open-Meteo")
+                _get_json_payload("https://weather.example/", "WeatherAPI.com")
 
         self.assertEqual(raised.exception.status_code, 503)
         self.assertGreaterEqual(int(raised.exception.headers["Retry-After"]), 1)
         self.assertLessEqual(int(raised.exception.headers["Retry-After"]), 120)
+
+    def test_weatherapi_error_body_maps_invalid_key_without_leaking_provider_message(self):
+        response = MagicMock()
+        response.read.return_value = b'{"error":{"code":2006,"message":"secret detail"}}'
+        with patch("backend.weather.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = response
+            with self.assertRaises(HTTPException) as raised:
+                _get_json_payload(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    "WeatherAPI.com",
+                )
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("WEATHERAPI_KEY", raised.exception.detail)
+        self.assertNotIn("secret detail", raised.exception.detail)
+
+    def test_weatherapi_location_error_is_a_not_found_response(self):
+        response = MagicMock()
+        response.read.return_value = b'{"error":{"code":1006,"message":"not found"}}'
+        with patch("backend.weather.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = response
+            with self.assertRaises(HTTPException) as raised:
+                _get_json_payload(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    "WeatherAPI.com",
+                )
+
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertIn("matching location", raised.exception.detail)
+
+    def test_weatherapi_error_body_maps_tps_limit_and_retry_after(self):
+        response = MagicMock()
+        response.read.return_value = b'{"error":{"code":2012,"message":"rate limited"}}'
+        with patch("backend.weather.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = response
+            with self.assertRaises(HTTPException) as raised:
+                _get_json_payload(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    "WeatherAPI.com",
+                )
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(raised.exception.headers["Retry-After"], "1")
+        self.assertNotIn("rate limited", raised.exception.detail)
+
+    def test_weatherapi_tps_limit_is_persisted_and_does_not_repeat_requests(self):
+        response = MagicMock()
+        response.read.return_value = b'{"error":{"code":2012,"message":"rate limited"}}'
+        with patch("backend.weather.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = response
+            with self.assertRaises(HTTPException) as first:
+                _get_weatherapi_json(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    source="forecast",
+                    endpoint="forecast",
+                )
+            with self.assertRaises(HTTPException) as during_cooldown:
+                _get_weatherapi_json(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    source="dashboard",
+                    endpoint="forecast",
+                )
+
+        self.assertEqual(first.exception.headers["Retry-After"], "1")
+        self.assertGreaterEqual(
+            int(during_cooldown.exception.headers["Retry-After"]), 1
+        )
+        urlopen.assert_called_once()
+
+    def test_weatherapi_quota_error_persists_cooldown(self):
+        response = MagicMock()
+        response.read.return_value = b'{"error":{"code":2007,"message":"quota"}}'
+        with patch("backend.weather.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value = response
+            with self.assertRaises(HTTPException) as raised:
+                _get_weatherapi_json(
+                    "https://api.weatherapi.com/v1/forecast.json?key=fake",
+                    source="forecast",
+                    endpoint="forecast",
+                )
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("quota is unavailable", raised.exception.detail)
+        self.assertEqual(
+            weather_module._persistent_cooldown()[0],
+            weather_module.WEATHER_QUOTA_COOLDOWN_SECONDS,
+        )
+        urlopen.assert_called_once()
+
+    def test_weatherapi_key_is_sent_only_in_the_server_request(self):
+        with patch.dict("os.environ", {"WEATHERAPI_KEY": "test-key-not-real"}):
+            url = weather_module._weatherapi_url(
+                weather_module.WEATHERAPI_FORECAST_URL, q="12.30,76.60", days=3
+            )
+
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["key"], ["test-key-not-real"])
+        self.assertEqual(query["q"], ["12.30,76.60"])
+        self.assertEqual(query["days"], ["3"])
 
     @patch("backend.weather.urlopen")
     def test_geocoding_request_uses_configured_application_identity(self, urlopen):
@@ -118,7 +225,9 @@ class WeatherIntegrationTests(unittest.TestCase):
             patch("backend.weather.NOMINATIM_USER_AGENT", "Fieldwise/1.0 contact:test@example.com"),
             patch("backend.weather.NOMINATIM_REFERER", "https://fieldwise.example/"),
         ):
-            _get_json_payload("https://nominatim.example/reverse", "Nominatim")
+            _get_json_payload(
+                "https://nominatim.example/reverse", "OpenStreetMap Nominatim"
+            )
 
         request = urlopen.call_args.args[0]
         self.assertEqual(
@@ -158,39 +267,43 @@ class WeatherIntegrationTests(unittest.TestCase):
         get_payload.assert_called_once()
 
     @patch("backend.weather._get_json")
-    def test_weather_values_keep_current_conditions_separate_from_daily_forecast(
+    def test_weatherapi_values_map_current_conditions_and_three_day_forecast(
         self, get_json
     ):
-        current_date = date(2026, 12, 10)
-        dates = [
-            (current_date - timedelta(days=offset)).isoformat()
-            for offset in range(30, -1, -1)
-        ]
         get_json.return_value = {
-            "latitude": 12.3,
-            "longitude": 76.6,
-            "timezone": "Asia/Kolkata",
+            "location": {
+                "lat": 12.3,
+                "lon": 76.6,
+                "tz_id": "Asia/Kolkata",
+                "localtime": "2026-12-10 09:00",
+            },
             "current": {
-                "time": "2026-12-10T09:00",
-                "temperature_2m": 25.0,
-                "relative_humidity_2m": 70,
-                "weather_code": 2,
-                "wind_speed_10m": 12.5,
-                "rain": 0.2,
-                "precipitation": 0.4,
+                "last_updated": "2026-12-10 08:45",
+                "temp_c": 25.0,
+                "humidity": 70,
+                "condition": {"text": "Partly cloudy", "code": 1003},
+                "wind_kph": 45.0,
+                "precip_mm": 0.4,
+                "cloud": 25,
             },
-            "current_units": {
-                "temperature_2m": "°C",
-                "relative_humidity_2m": "%",
-                "wind_speed_10m": "m/s",
-                "rain": "mm",
-                "precipitation": "mm",
+            "forecast": {
+                "forecastday": [
+                    {
+                        "date": (date(2026, 12, 10) + timedelta(days=offset)).isoformat(),
+                        "day": {
+                            "mintemp_c": 20.0 + offset,
+                            "maxtemp_c": 30.0 + offset,
+                            "avgtemp_c": 25.0 + offset,
+                            "avghumidity": 70,
+                            "maxwind_kph": 35.0,
+                            "totalprecip_mm": 4.2 + offset,
+                            "daily_chance_of_rain": 65,
+                            "condition": {"text": "Light rain"},
+                        },
+                    }
+                    for offset in range(3)
+                ]
             },
-            "daily": {
-                "time": dates,
-                "precipitation_sum": [0.1] * 30 + [4.2],
-            },
-            "daily_units": {"precipitation_sum": "mm"},
         }
 
         result = get_weather(12.3, 76.6)
@@ -199,33 +312,38 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(result["cache_status"], "live")
         self.assertIsNotNone(result["cached_at"])
         self.assertEqual(result["relative_humidity_2m"], 70)
-        self.assertEqual(result["weather_code"], 2)
+        self.assertEqual(result["weather_code"], 1003)
+        self.assertEqual(result["weather_condition"], "Partly cloudy")
         self.assertEqual(result["wind_speed_10m"], 12.5)
-        self.assertEqual(result["current_rain_mm"], 0.2)
+        self.assertEqual(result["cloud_cover_pct"], 25)
+        self.assertEqual(result["current_rain_mm"], 0.4)
         self.assertEqual(result["current_precipitation_mm"], 0.4)
         self.assertEqual(result["daily_precipitation_sum_mm"], 4.2)
         self.assertEqual(result["daily_precipitation_date"], date(2026, 12, 10))
-        self.assertAlmostEqual(result["recent_precipitation_30d_mm"], 3.0)
+        self.assertEqual(result["source"], "WeatherAPI.com")
+        self.assertEqual(len(result["forecast"]), 3)
+        self.assertEqual(result["forecast"][0]["condition_text"], "Light rain")
+        self.assertIsNone(result["recent_precipitation_30d_mm"])
         self.assertIn("not used for the recommendation", result["precipitation_note"])
-        self.assertIn("not a seasonal total", result["recent_precipitation_note"])
         self.assertNotIn("rainfall", result)
+        validated = WeatherResponse(**result)
+        self.assertEqual(validated.forecast[0].precipitation_sum_mm, 4.2)
 
     @patch("backend.weather._get_json")
     def test_incomplete_rainfall_history_is_not_used_as_a_30_day_total(self, get_json):
         get_json.return_value = {
-            "latitude": 12.3,
-            "longitude": 76.6,
+            "location": {"lat": 12.3, "lon": 76.6, "localtime": "2026-12-10 09:00"},
             "current": {
-                "time": "2026-12-10T09:00",
-                "temperature_2m": 25.0,
-                "relative_humidity_2m": 70,
+                "temp_c": 25.0,
+                "humidity": 70,
+                "condition": {"text": "Sunny", "code": 1000},
             },
-            "current_units": {
-                "temperature_2m": "°C",
-                "relative_humidity_2m": "%",
+            "forecast": {
+                "forecastday": [{
+                    "date": "2026-12-10",
+                    "day": {"totalprecip_mm": 4.2},
+                }]
             },
-            "daily": {"time": ["2026-12-10"], "precipitation_sum": [4.2]},
-            "daily_units": {"precipitation_sum": "mm"},
         }
 
         result = get_weather(12.3, 76.6)
@@ -233,51 +351,47 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(result["daily_precipitation_sum_mm"], 4.2)
         self.assertIsNone(result["recent_precipitation_30d_mm"])
 
-    @patch("backend.weather._get_json")
+    @patch("backend.weather._get_weatherapi_json")
     def test_manual_location_results_are_limited_to_india(self, get_json):
-        get_json.return_value = {
-            "results": [
+        get_json.return_value = [
                 {
                     "id": 1,
                     "name": "Mysuru",
-                    "country_code": "IN",
-                    "latitude": 12.3,
-                    "longitude": 76.6,
-                    "admin1": "Karnataka",
-                    "admin2": "Mysuru",
+                    "country": "India",
+                    "lat": 12.3,
+                    "lon": 76.6,
+                    "region": "Karnataka",
+                    "district": "Mysuru",
                 },
                 {
                     "id": 2,
                     "name": "Mysore",
-                    "country_code": "US",
-                    "latitude": 43.0,
-                    "longitude": -90.0,
+                    "country": "United States",
+                    "lat": 43.0,
+                    "lon": -90.0,
                 },
             ]
-        }
 
         results = search_locations("Mysuru")
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["country_code"], "IN")
 
-    def test_location_search_prefers_open_meteo_and_caches_results(self):
+    def test_location_search_prefers_weatherapi_and_caches_results(self):
         get_json = Mock(
-            return_value={
-                "results": [
+            return_value=[
                     {
                         "id": 1262321,
                         "name": "Mysuru",
-                        "country_code": "IN",
-                        "latitude": 12.29791,
-                        "longitude": 76.63925,
-                        "admin1": "Karnataka",
-                        "admin2": "Mysuru",
+                        "country": "India",
+                        "lat": 12.29791,
+                        "lon": 76.63925,
+                        "region": "Karnataka",
+                        "district": "Mysuru",
                     }
                 ]
-            }
         )
-        with patch("backend.weather._get_json", get_json), patch(
+        with patch("backend.weather._get_weatherapi_json", get_json), patch(
             "backend.weather._get_nominatim_payload"
         ) as nominatim:
             first = search_locations("Mysuru, Karnataka")
@@ -288,7 +402,7 @@ class WeatherIntegrationTests(unittest.TestCase):
         nominatim.assert_not_called()
 
     def test_location_search_falls_back_to_nominatim(self):
-        with patch("backend.weather._get_json", return_value={"results": []}), patch(
+        with patch("backend.weather._get_weatherapi_json", return_value=[]), patch(
             "backend.weather._get_nominatim_payload",
             return_value=[
                 {
@@ -313,7 +427,7 @@ class WeatherIntegrationTests(unittest.TestCase):
         with (
             patch(
                 "backend.weather._fetch_weather",
-                return_value={"source": "Open-Meteo", "temperature_2m": 24.0},
+                return_value={"source": "WeatherAPI.com", "temperature_2m": 24.0},
             ) as fetch_weather,
         ):
             first = get_weather(12.345, 76.678)
@@ -324,7 +438,7 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(first["cache_status"], "live")
         self.assertEqual(second["cache_status"], "cached")
         self.assertEqual(first["cached_at"], second["cached_at"])
-        fetch_weather.assert_called_once_with(12.35, 76.68)
+        fetch_weather.assert_called_once_with(12.35, 76.68, source="unknown")
 
     @patch("backend.weather._get_nominatim_payload")
     def test_nominatim_search_resolves_village_district_and_state(self, get_payload):
@@ -401,15 +515,19 @@ class WeatherIntegrationTests(unittest.TestCase):
         )
 
     @patch("backend.weather._get_json")
-    def test_weather_unit_mismatch_is_reported(self, get_json):
+    def test_incomplete_weatherapi_current_conditions_are_reported(self, get_json):
         get_json.return_value = {
-            "current": {"time": "2026-12-10T09:00"},
-            "current_units": {
-                "temperature_2m": "°F",
-                "relative_humidity_2m": "%",
+            "location": {"lat": 12.3, "lon": 76.6, "localtime": "2026-12-10 09:00"},
+            "current": {
+                "humidity": 70,
+                "condition": {"text": "Sunny", "code": 1000},
             },
-            "daily": {"time": ["2026-12-10"], "precipitation_sum": [1.0]},
-            "daily_units": {"precipitation_sum": "mm"},
+            "forecast": {
+                "forecastday": [{
+                    "date": "2026-12-10",
+                    "day": {"totalprecip_mm": 1.0},
+                }]
+            },
         }
 
         with self.assertRaises(HTTPException) as raised:
@@ -418,31 +536,15 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 502)
         self.assertIn("incomplete", raised.exception.detail)
 
-    @patch("backend.weather._get_json")
-    def test_unavailable_weather_provider_returns_clear_error(self, get_json):
-        get_json.return_value = {
-            "error": True,
-            "reason": "No weather data for this location.",
-        }
-
-        with self.assertRaises(HTTPException) as raised:
-            get_weather(12.3, 76.6)
-
-        self.assertEqual(raised.exception.status_code, 502)
-        self.assertEqual(
-            raised.exception.detail,
-            "Weather information is unavailable for this location.",
-        )
-
     @patch("backend.weather._fetch_weather")
     def test_weather_cache_reuses_results_for_thirty_minutes(self, fetch_weather):
-        fetch_weather.return_value = {"source": "Open-Meteo", "temperature_2m": 21.0}
+        fetch_weather.return_value = {"source": "WeatherAPI.com", "temperature_2m": 21.0}
 
         with patch("backend.weather.time.monotonic", return_value=100.0):
             first = get_weather(12.345, 76.654)
             second = get_weather(12.346, 76.653)
 
-        fetch_weather.assert_called_once_with(12.35, 76.65)
+        fetch_weather.assert_called_once_with(12.35, 76.65, source="unknown")
         self.assertEqual(first["cache_status"], "live")
         self.assertEqual(second["cache_status"], "cached")
         self.assertEqual(second["temperature_2m"], 21.0)
@@ -450,14 +552,14 @@ class WeatherIntegrationTests(unittest.TestCase):
 
     @patch("backend.weather._fetch_weather")
     def test_shared_database_cache_survives_local_cache_clear(self, fetch_weather):
-        fetch_weather.return_value = {"source": "Open-Meteo", "temperature_2m": 19.0}
+        fetch_weather.return_value = {"source": "WeatherAPI.com", "temperature_2m": 19.0}
 
         first = get_weather(10.2, 77.3)
         with weather_module._weather_cache_lock:
             weather_module._weather_cache.clear()
         second = get_weather(10.2, 77.3)
 
-        fetch_weather.assert_called_once_with(10.2, 77.3)
+        fetch_weather.assert_called_once_with(10.2, 77.3, source="unknown")
         self.assertEqual(first["cache_status"], "live")
         self.assertEqual(second["cache_status"], "cached")
         self.assertEqual(second["temperature_2m"], 19.0)
@@ -465,7 +567,7 @@ class WeatherIntegrationTests(unittest.TestCase):
     def test_stale_weather_is_served_during_rate_limit_and_honors_retry_after(self):
         key = (12.3, 76.6)
         old_entry = _WeatherCacheEntry(
-            data={"source": "Open-Meteo", "temperature_2m": 18.0},
+            data={"source": "WeatherAPI.com", "temperature_2m": 18.0},
             fetched_monotonic=time.monotonic() - weather_module.WEATHER_CACHE_TTL_SECONDS - 60,
             cached_at=datetime.now(timezone.utc) - timedelta(minutes=21),
         )
@@ -480,14 +582,16 @@ class WeatherIntegrationTests(unittest.TestCase):
             None,
         )
 
-        def rate_limited_fetch(*args):
+        def rate_limited_fetch(*args, **kwargs):
             self.assertEqual(args, key)
+            self.assertEqual(kwargs, {"source": "unknown"})
+            weather_module._persist_provider_cooldown(120)
             try:
                 raise upstream_error
             except HTTPError as cause:
                 raise HTTPException(
                     status_code=503,
-                    detail="Open-Meteo is rate-limiting requests. Retry shortly.",
+                    detail="WeatherAPI.com is temporarily rate-limited.",
                     headers={"Retry-After": "120"},
                 ) from cause
 
@@ -498,7 +602,7 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertEqual(result["cache_status"], "stale")
         self.assertEqual(cached_during_backoff["cache_status"], "stale")
         self.assertEqual(result["temperature_2m"], 18.0)
-        fetch.assert_called_once_with(*key)
+        fetch.assert_called_once_with(*key, source="unknown")
         self.assertEqual(weather_module._persistent_cooldown()[0], 120)
 
     def test_persistent_rate_limit_cooldown_survives_local_cache_clear(self):
@@ -510,14 +614,19 @@ class WeatherIntegrationTests(unittest.TestCase):
             None,
         )
 
-        def rate_limited_fetch(*args):
+        def rate_limited_fetch(*args, **kwargs):
             self.assertEqual(args, (12.3, 76.6))
+            self.assertEqual(kwargs, {"source": "weather_widget"})
+            weather_module._persist_provider_cooldown(70035)
             try:
                 raise upstream_error
             except HTTPError as cause:
                 raise HTTPException(
                     status_code=503,
-                    detail="Open-Meteo is rate-limiting requests.",
+                    detail=(
+                        "WeatherAPI.com is temporarily rate-limited. "
+                        "Enter climate values manually."
+                    ),
                     headers={"Retry-After": "70035"},
                 ) from cause
 
@@ -535,23 +644,23 @@ class WeatherIntegrationTests(unittest.TestCase):
         self.assertNotIn("70035 seconds", first.exception.detail)
         self.assertGreaterEqual(int(second.exception.headers["Retry-After"]), 1)
         self.assertLessEqual(int(second.exception.headers["Retry-After"]), 70035)
-        self.assertEqual(second.exception.detail, first.exception.detail)
-        fetch.assert_called_once_with(12.3, 76.6)
+        self.assertIn("Enter climate values manually", second.exception.detail)
+        fetch.assert_called_once_with(12.3, 76.6, source="weather_widget")
         self.assertIn("source=weather_widget", " ".join(logs.output))
         self.assertIn("source=dashboard", " ".join(logs.output))
 
-    def test_location_search_skips_open_meteo_during_persisted_cooldown(self):
+    def test_location_search_uses_nominatim_during_provider_cooldown(self):
         weather_module._persist_provider_cooldown(70035)
         fallback_results = [{"name": "Mysuru", "latitude": 12.3, "longitude": 76.6}]
 
-        with patch("backend.weather._get_json") as open_meteo, patch(
+        with patch("backend.weather._request_weatherapi_json") as weatherapi, patch(
             "backend.weather._search_nominatim",
             return_value=fallback_results,
         ) as nominatim:
             results = search_locations("Mysuru, Karnataka")
 
         self.assertEqual(results, fallback_results)
-        open_meteo.assert_not_called()
+        weatherapi.assert_not_called()
         nominatim.assert_called_once_with("Mysuru, Karnataka")
 
     def test_mysql_provider_lock_uses_a_database_advisory_lock(self):
@@ -575,14 +684,20 @@ class WeatherIntegrationTests(unittest.TestCase):
             "https://weather.example/", 429, "rate limited", {}, None
         )
 
-        def rate_limited_fetch(*args):
+        def rate_limited_fetch(*args, **kwargs):
             self.assertEqual(args, (12.3, 76.6))
+            self.assertEqual(kwargs, {"source": "unknown"})
+            retry_after, _ = weather_module._persist_provider_cooldown(None)
             try:
                 raise upstream_error
             except HTTPError as cause:
                 raise HTTPException(
                     status_code=503,
-                    detail="Open-Meteo is rate-limiting requests. Retry shortly.",
+                    detail=(
+                        "WeatherAPI.com is temporarily rate-limited. "
+                        "Enter climate values manually."
+                    ),
+                    headers={"Retry-After": str(retry_after)},
                 ) from cause
 
         with patch("backend.weather._fetch_weather", side_effect=rate_limited_fetch) as fetch:
@@ -608,11 +723,12 @@ class WeatherIntegrationTests(unittest.TestCase):
         provider_started = Event()
         release_provider = Event()
 
-        def slow_fetch(*args):
+        def slow_fetch(*args, **kwargs):
             self.assertEqual(args, (12.3, 76.6))
+            self.assertEqual(kwargs, {"source": "unknown"})
             provider_started.set()
             self.assertTrue(release_provider.wait(timeout=3))
-            return {"source": "Open-Meteo", "temperature_2m": 22.0}
+            return {"source": "WeatherAPI.com", "temperature_2m": 22.0}
 
         with patch("backend.weather._fetch_weather", side_effect=slow_fetch) as fetch:
             with ThreadPoolExecutor(max_workers=2) as executor:
@@ -629,7 +745,7 @@ class WeatherIntegrationTests(unittest.TestCase):
                 first_result = first.result(timeout=3)
                 second_result = second.result(timeout=3)
 
-        fetch.assert_called_once_with(12.3, 76.6)
+        fetch.assert_called_once_with(12.3, 76.6, source="unknown")
         self.assertEqual(first_result["cache_status"], "live")
         self.assertEqual(second_result["cache_status"], "cached")
 

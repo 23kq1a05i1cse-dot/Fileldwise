@@ -524,6 +524,18 @@ class LocationDetails(BaseModel):
     display_name: str
 
 
+class WeatherForecastDay(BaseModel):
+    forecast_date: date
+    min_temperature_c: float | None = None
+    max_temperature_c: float | None = None
+    average_temperature_c: float | None = None
+    average_humidity_pct: float | None = None
+    max_wind_speed_kph: float | None = None
+    precipitation_sum_mm: float | None = None
+    chance_of_rain_pct: int | None = None
+    condition_text: str | None = None
+
+
 class WeatherResponse(BaseModel):
     latitude: float
     longitude: float
@@ -532,7 +544,9 @@ class WeatherResponse(BaseModel):
     temperature_2m: float | None
     relative_humidity_2m: float | None
     weather_code: int | None
+    weather_condition: str | None = None
     wind_speed_10m: float | None = None
+    cloud_cover_pct: int | None = None
     current_rain_mm: float | None = None
     current_precipitation_mm: float | None = None
     daily_precipitation_sum_mm: float | None
@@ -541,6 +555,7 @@ class WeatherResponse(BaseModel):
     source: str
     precipitation_note: str
     recent_precipitation_note: str
+    forecast: list[WeatherForecastDay] = Field(default_factory=list)
     cache_status: Literal["live", "cached", "stale"] = "live"
     cached_at: datetime | None = None
 
